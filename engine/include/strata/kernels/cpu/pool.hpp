@@ -75,6 +75,8 @@ struct ExpertJobMulti {
     /// (zero-copy mmap); when null on a kNativeTypeQ4s layer, `blob` starts with Q4sBlobHeader followed by body at +256.
     const strata::core::Q4sBlobHeader* q4s = nullptr;
 #endif
+    /// The routed expert's index in its layer (STRATA_ACT_DUMP_EXPERTS only; -1 unknown).
+    int expert = -1;
 };
 
 /// How worker threads are allocated across physical/logical CPU cores (#272).  `All` is the layout the pool has
