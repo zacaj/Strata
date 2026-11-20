@@ -128,3 +128,8 @@ node_modules/
 # scratch folder of local audit scripts (never committed)
 _tmp_audit/
 *.json.bak
+third_party/llama.cpp-gyro/CMakeLists.txt
+/trace-*.json
+!/strata-*.json
+!/run-*.bat
+tmp/
