@@ -148,3 +148,4 @@ tmp/
 
 # rocprofv3 trace output
 .rocprofv3/
+terminal/engine*/
