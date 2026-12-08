@@ -4061,6 +4061,12 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
                               engine=binary,
                               stages=len(gpu_list(cfg)) if layer_split_of(cfg) else 1)
     args = shaped["args"]
+    # zac: a drafter NAMED in the config ("dflash2" / "mtp") that cannot run is an error, not a quiet fall back to the other one ("auto" keeps the fallback).
+    # announce=False builds are the Auto retry's own alternates (mtp_retry_args), which must be able to fall back.
+    if announce and decision.asked in ("dflash2", "mtp") and decision.drafter != decision.asked:
+        raise SystemExit(f"[strata] \"drafting\": \"{decision.asked}\" cannot run: {decision.note or 'no reason given'} "
+                         f"(looked in {drafting.data_dir_of(args)}; the engine would have started with: {decision.drafter}). "
+                         f"Fix that, or set \"drafting\" to \"auto\", \"mtp\" or \"off\" to start without it.")
     if announce:
         drafting.remember_note(decision.note)
         if decision.note:
