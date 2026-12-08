@@ -385,23 +385,26 @@ def measure(base_args: list[str], ids_list, start_engine, say=print, extra_worke
         by_minp = sweep(s, sorted(set(SPEC_MIN_PS) | {round(d_minp, 2)}), {"pcie_frac": best_pcie}, "spec_min_p",
                         "draft floor", say, progress, "draft_floor")
         best_minp = max(by_minp, key=lambda k: statistics.median(by_minp[k]))
-        # 3. the winner against the default, interleaved, the same number of rounds
-        dflt, cand = (round(d_pcie, 2), round(d_minp, 2)), (best_pcie, best_minp)
+        # 3. the winner against what the engine does on its own, interleaved, the same number of rounds.  The baseline is the engine with NO
+        # pcie_frac override (None: its own auto-tuner), not `d_pcie`: that is only the start-up share, which the tuner moves (0.15 -> 0.55 on
+        # a 7900 XT) once the server serves.  Comparing against it let a winner equal to the start-up value look like "no change", so nothing was
+        # pinned and the server still ran the tuner's slower share.
+        dflt, cand = (None, round(d_minp, 2)), (best_pcie, best_minp)
         confirm = {dflt: [], cand: []}
-        confirm_total = SWEEP_ROUNDS * 2 if cand != dflt else 1
+        confirm_total = SWEEP_ROUNDS * 2
         _progress(progress, "confirmation", 0, confirm_total)
-        if cand != dflt:
-            for _ in range(SWEEP_ROUNDS):
-                for k in (dflt, cand):
-                    confirm[k].append(s.rate({"pcie_frac": k[0], "spec_min_p": k[1]}))
-                    _progress(progress, "confirmation", sum(map(len, confirm.values())), confirm_total)
-        else:
-            _progress(progress, "confirmation", 1, 1)
-        chosen = pick(confirm, dflt) if cand != dflt else dflt
-        report.update(default={"pcie_frac": dflt[0], "spec_min_p": dflt[1], "pool_workers": d_workers},
+        for _ in range(SWEEP_ROUNDS):
+            for k in (dflt, cand):
+                tune = {"spec_min_p": k[1]}
+                if k[0] is not None:
+                    tune["pcie_frac"] = k[0]
+                confirm[k].append(s.rate(tune))
+                _progress(progress, "confirmation", sum(map(len, confirm.values())), confirm_total)
+        chosen = pick(confirm, dflt)
+        report.update(default={"pcie_frac": "auto", "pcie_frac_start": round(d_pcie, 2), "spec_min_p": dflt[1], "pool_workers": d_workers},
                       pcie_sweep={str(k): v for k, v in by_pcie.items()},
                       min_p_sweep={str(k): v for k, v in by_minp.items()},
-                      confirm={f"{k[0]}/{k[1]}": v for k, v in confirm.items()})
+                      confirm={f"{'auto' if k[0] is None else k[0]}/{k[1]}": v for k, v in confirm.items()})
     finally:
         close(eng)
     settings = {}
@@ -414,7 +417,9 @@ def measure(base_args: list[str], ids_list, start_engine, say=print, extra_worke
     # 4. fewer CPU workers (a restart each), with the chosen settings.  #1337's rule covers a death during a
     # measurement too: an engine that exits mid-rate is that candidate losing; the measurements so far stay.
     if d_workers and len(worker_candidates(d_workers, extra_workers)) > 1:
-        tuned = with_arg(with_arg(base_args, "--pcie-frac", f"{chosen[0]:.2f}"), "--spec-min-p", f"{chosen[1]:.2f}")
+        tuned = with_arg(base_args, "--spec-min-p", f"{chosen[1]:.2f}")
+        if chosen[0] is not None:                      # None: the engine's own share (nothing beat it), left to its auto-tuner
+            tuned = with_arg(tuned, "--pcie-frac", f"{chosen[0]:.2f}")
         by_workers = {}
         workers = worker_candidates(d_workers, extra_workers)
         _progress(progress, "cpu_workers", 0, len(workers))
