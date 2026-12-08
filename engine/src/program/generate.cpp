@@ -2317,6 +2317,40 @@ void mem_mark(const char* where) {
     }
 }
 
+/// The Monitor's map of the GPU (INFO vram_*_mib): what each startup step took of the current device's free VRAM,
+/// charged to one part.  vram_phase(kVramBase) once before the first big allocation; each later call charges the drop
+/// in free memory since the previous call to `part` (a rise - something freed - is charged nowhere).  What the parts
+/// do not explain of the process's use (the runtime's context, small buffers, what the first request allocates) the
+/// server shows as the rest.
+enum VramPart { kVramBase = -1, kVramWeights, kVramKv, kVramDrafter, kVramPool, kVramAct, kVramParts };
+struct VramPhases {
+    bool init = false;
+    size_t last = 0, total = 0, base = 0;
+    uint64_t part[kVramParts] = {};
+};
+VramPhases g_vram;
+void vram_phase(int part) {
+    size_t free_b = 0, total_b = 0;
+    if (cudaMemGetInfo(&free_b, &total_b) != cudaSuccess) { (void) cudaGetLastError(); return; }
+    if (part == kVramBase || !g_vram.init) {
+        g_vram.init = true;
+        g_vram.last = g_vram.base = free_b;
+        g_vram.total = total_b;
+        if (part == kVramBase) return;
+    }
+    if (free_b < g_vram.last) g_vram.part[part] += g_vram.last - free_b;
+    g_vram.last = free_b;
+}
+/// " vram_total_mib=.. vram_base_free_mib=.. vram_weights_mib=.. ..." for the INFO line ("" before any phase)
+std::string vram_phase_info() {
+    if (!g_vram.init) return "";
+    static const char* const names[kVramParts] = {"weights", "kv", "drafter", "pool", "act"};
+    std::string s = " vram_total_mib=" + std::to_string(g_vram.total >> 20) +
+                    " vram_base_free_mib=" + std::to_string(g_vram.base >> 20);
+    for (int i = 0; i < kVramParts; ++i) s += std::string(" vram_") + names[i] + "_mib=" + std::to_string(g_vram.part[i] >> 20);
+    return s;
+}
+
 /// #463's A/B: STRATA_ADAPT_NOWAIT=1 lets a verify window start before the adaptive tier's copies have landed (0.1.37)
 bool adapt_nowait() {
     static const bool v = [] { const char* e = std::getenv("STRATA_ADAPT_NOWAIT"); return e && e[0] == '1'; }();
@@ -6487,6 +6521,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     void* arena = nullptr;
+    vram_phase(kVramBase);
     if (const cudaError_t ce = cudaMalloc(&arena, pool_bytes); ce != cudaSuccess) {
         // #486: the arena is the first large allocation and its size does not depend on the context, so what is
         // missing is held by something else: say how much was free
@@ -6646,6 +6681,7 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    vram_phase(kVramWeights);   // the arena, the pack weights, the native dense / embedding tables
     strata::core::SessionState ss;
     void* sbuf = nullptr;   // allocated after the layer-split search, sized to CUDA0's own layer range (the carve)
     // **THE ENGINE RAN ON THE LEGACY DEFAULT STREAM, WHICH ON WDDM IS THE SLOW PATH.**  All four session
@@ -8419,6 +8455,7 @@ int main(int argc, char** argv) {
         }
     }
     mem_mark("the session (KV, GDN state, PLE history)");
+    vram_phase(kVramKv);
     for (size_t i = 0; i < stages.size(); ++i) {
         GpuStage& st = *stages[i];
         const strata::core::OnDevice on(st.dev);
@@ -8815,6 +8852,7 @@ int main(int argc, char** argv) {
     }
     // Secure MTP's CUDA0 allocations before the large host arena is registered with both CUDA contexts.
     // In particular WDDM can refuse the draft weights after mapping tens of GiB of host pages.
+    vram_phase(kVramAct);   // the stages' and the session's side buffers
     strata::core::MtpDrafter mtp;
 #if defined(STRATA_HAVE_DFLASH2)
     strata::core::Dflash2Drafter df2;   // --draft dflash2
@@ -9083,6 +9121,7 @@ int main(int argc, char** argv) {
     // good at its first verify window.  Loaded first, the cache is sized around it.  #620: and before the expert
     // arena registers tens of GiB of host pages, like the drafter above - WDDM then refused the head's cudaMalloc on
     // a 16 GB card with the desktop on the iGPU ("native head upload: out of memory" with GiBs free).
+    vram_phase(kVramDrafter);   // MTP / DFlash2 weights and their per-slot copies
     const strata::core::WeightRef* wo = wt.find("output.weight");
     if (wo == nullptr) { std::fprintf(stderr, "strata generate: output.weight is missing\n"); return 1; }
     const int64_t n_vocab = wo->ne1;
@@ -9099,6 +9138,7 @@ int main(int argc, char** argv) {
     }
     std::vector<float> logits((size_t) n_vocab);
     mem_mark("the native head");
+    vram_phase(kVramWeights);
     // what DFlash2's own draft head and logits will take when it binds (the MTP drafter's own bind_bytes when it is loaded; without the MTP
     // (--draft-fallback none) the same formula from the vocabulary file, which that drafter never read)
     // DF-05: with the MTP loaded and the same draft-head subset (the plain gather: no --mtp-q4 head, no repack) the DFlash2 shares the MTP's copy at bind
@@ -9811,6 +9851,7 @@ int main(int argc, char** argv) {
     // sees the memory this process actually has left rather than the card's idle figure - and refuses with both
     // numbers if the slots do not fit, instead of handing back a cache smaller than it was asked for.
     mem_mark("the weights, the session and the drafter");
+    vram_phase(kVramAct);
     strata::core::ExpertCache xcache;
     // THE HEAD BEFORE THE CACHE: the native head and the logits are allocated above, before the expert arena (#620)
     const bool auto_cache = o.expert_cache < 0;
@@ -10526,6 +10567,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "strata generate: expert cache %lld slots, %.2f GiB of VRAM; policy is\n",
                      (long long) xcache.slots(), xcache.gib());
         mem_mark("opening the expert cache");
+        vram_phase(kVramPool);
         xcache.set_per_layer_admission(o.expert_cache_per_layer);
         // Round 328 warned here that the GPU hit path was wrong (tokens diverged from a cache-off run from
         // token 0). That fault was fixed long since (native_expert_parity, expert_parity, the grouped kernels'
@@ -11406,6 +11448,7 @@ int main(int argc, char** argv) {
     }
 
     mem_mark("the expert cache and the graphs");
+    vram_phase(kVramAct);
     std::fprintf(stderr, "strata generate: session is up (engine %s)\n", STRATA_VERSION);
     auto run_head = [&](void* stream) -> bool {
         if (!native_head.loaded())
@@ -14011,6 +14054,7 @@ int main(int argc, char** argv) {
         };
         arm_prompt_helpers();
         mem_mark("the head and the prompt path");
+        vram_phase(kVramAct);
         // #340: STRATA_SPLIT_SMALL_OWN=S (tokens): on a layer split, every stage that borrows keeps the slots for an
         // S-token chunk's buffers for the whole session (0.1.29's own buffers, carved from the tail of its cache):
         // a request of at most S prompt tokens then lends, streams and refills nothing, a longer one lends (and
@@ -14610,6 +14654,7 @@ int main(int argc, char** argv) {
         const strata::core::PoolMultiFn invariant_win_pool_fn = n_stages > 1 ? &drive_pool_split_invariant : &drive_pool_multi_invariant;
         void* const win_pool_user = n_stages > 1 ? (void*) &split_drive : (void*) &drive;
         mem_mark("the verifier and the drafter's binding");
+        vram_phase(kVramAct);
         ver.set_split(o.spec_split);
         // auto: the copy kernel for every pack.  DMA (the native packs' default until 0.1.13) has the host call
         // cudaMemcpyAsync + cudaLaunchHostFunc inside a verify window while the GPU spins on the flag they raise;
@@ -17153,6 +17198,8 @@ int main(int argc, char** argv) {
         }();
         // what the server's Monitor tab shows (servers before 0.1.8 skip unknown lines until READY)
         {
+            vram_phase(kVramAct);   // what the serve setup allocated since
+            if (const std::string vi = vram_phase_info(); !vi.empty()) std::printf("INFO%s\n", vi.c_str());
             size_t free_b = 0, total_b = 0;
             cudaMemGetInfo(&free_b, &total_b);
             // "Experts in VRAM" is every tier, not one card's.  This used to report `xcache` alone, so a layer split

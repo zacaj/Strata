@@ -375,3 +375,15 @@ a.st-header__brand:hover { color: var(--st-accent-text); text-decoration: none; 
 /* a message may use the room a wide window gives the chat column (#3176 widened the column; the kit's 720px kept the messages narrow in it) */
 .st-msg { max-width: min(100%, 900px); }
 .st-toast .st-btn { white-space: nowrap; }
+
+/* what fills the GPU: a stacked bar of the engine's parts, the rest of its process, other programs and the free memory */
+.vram-bar { display: flex; }
+.vram-bar .vram-seg { height: 100%; transition: width 400ms var(--st-ease); }
+.vram-seg--weights, .vram-key--weights { background: var(--st-accent); }
+.vram-seg--kv, .vram-key--kv { background: var(--st-info); }
+.vram-seg--pool, .vram-key--pool { background: color-mix(in srgb, var(--st-accent) 55%, black); }
+.vram-seg--drafter, .vram-key--drafter { background: var(--st-warn); }
+.vram-seg--act, .vram-key--act { background: color-mix(in srgb, var(--st-info) 50%, black); }
+.vram-seg--rest, .vram-key--rest { background: var(--st-line); }
+.vram-seg--other, .vram-key--other { background: var(--st-danger); }
+.vram-key--free { background: var(--st-surface-2); box-shadow: inset 0 0 0 1px var(--st-line); }

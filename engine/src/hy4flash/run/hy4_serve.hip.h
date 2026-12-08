@@ -291,10 +291,25 @@ inline int hy4_serve_main(const ServeOpts& o) {
     const int serve_chunk = plan_memory(o.max_ctx, o.chunk, tot, o.model, expert_split, !o.vision.empty(), (int)o.peer_devs.size(), min_peer_tot, fr, o.draft != "off");
     g.planned_chunk = serve_chunk;
     double t_load0 = now_s();
+    // the Monitor's map of the GPU (INFO vram_*_mib): the drop in free VRAM over each startup step
+    size_t vr_free = 0, vr_tot = 0;
+    HCK(hipMemGetInfo(&vr_free, &vr_tot));
+    const size_t vr_base = vr_free;
+    auto vr_step = [&]() -> size_t {
+        size_t f = 0, t = 0;
+        HCK(hipMemGetInfo(&f, &t));
+        const size_t took = vr_free > f ? vr_free - f : 0;
+        vr_free = f;
+        return took;
+    };
     if (!load_gpu_model(g, o.model, true)) {
         proto("ERR cannot load %s", o.model.c_str());
         return 1;
     }
+    const size_t vr_loaded = vr_step();
+    // the resident experts' arena: what stays of it as the adaptive cache's slabs are given back to the KV
+    const size_t vr_pool_static = g.vram_expert_bytes > (size_t)g.vcache_nslots * g.vcache_slot_bytes
+                                      ? g.vram_expert_bytes - (size_t)g.vcache_nslots * g.vcache_slot_bytes : 0;
     if (!o.dfly_override.empty()) {
         std::string derr;
         if (!load_dfly_override(g, o.dfly_override, derr)) {
@@ -303,6 +318,7 @@ inline int hy4_serve_main(const ServeOpts& o) {
         }
     }
     fprintf(stderr, "[load] total %.1f s\n", now_s() - t_load0);
+    const size_t vr_override = vr_step();
     const int max_ctx = o.max_ctx;
     Runner r(g, max_ctx, std::max(serve_chunk, 1));
     r.index_topk = o.index_topk;
@@ -316,6 +332,8 @@ inline int hy4_serve_main(const ServeOpts& o) {
         proto("ERR init: %s", err.c_str());
         return 1;
     }
+    const size_t vr_init = vr_step();
+    const size_t vr_kv_init = r.kv_vram_bytes();
     DFly2 df(r);
     bool use_spec = false;
     if (o.draft != "off") {
@@ -339,6 +357,7 @@ inline int hy4_serve_main(const ServeOpts& o) {
     }
     std::unique_ptr<Spec> spec;
     if (use_spec) spec.reset(new Spec(r, df, o.spec));
+    const size_t vr_drafter = vr_step();   // (less what the drafter's start gave back of the expert cache: charged below by the pool's size now)
 #ifdef STRATA_HY4_DISTRIBUTED
     if (o.remote_experts) o.remote_experts->start(r.Tc);
 #endif
@@ -368,6 +387,16 @@ inline int hy4_serve_main(const ServeOpts& o) {
     bool dirty = false;
     proto("INFO engine=hy4-serve-0 arch=hy4flash backend=hip model=%s layers=%d vocab=%d chunk=%d session_reuse=%d drafter=%s images=%d conversation_cache=%d", base.c_str(), r.c.n_layers, V, r.Tc,
           reuse ? 1 : 0, use_spec ? "dfly2" : "none", images_ok ? 1 : 0, cc.on ? cc.parked() : -1);
+    {
+        // weights: the load less the experts' arena (as loaded); act: the runner's start less its KV; the pool and the KV as they are now
+        const size_t pool_now = vr_pool_static + (size_t)g.vcache_nslots * g.vcache_slot_bytes;
+        const size_t weights = (vr_loaded > g.vram_expert_bytes ? vr_loaded - g.vram_expert_bytes : 0) + vr_override;
+        const size_t act = vr_init > vr_kv_init ? vr_init - vr_kv_init : 0;
+        proto("INFO vram_total_mib=%zu vram_base_free_mib=%zu vram_weights_mib=%zu vram_kv_mib=%zu vram_drafter_mib=%zu vram_pool_mib=%zu "
+              "vram_act_mib=%zu expert_slots=%llu expert_cache_mib=%zu",
+              vr_tot >> 20, vr_base >> 20, weights >> 20, r.kv_vram_bytes() >> 20, vr_drafter >> 20, pool_now >> 20, act >> 20,
+              (unsigned long long)(g.n_vram_experts + g.vcache_nslots), pool_now >> 20);
+    }
     proto("READY %d stop", max_ctx);
 
     LineInput in;

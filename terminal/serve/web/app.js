@@ -743,9 +743,7 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
 
   // context fill (#4636): the running request in its parts, else the last one
   renderContext(live, eng, last, on);
-  const cacheBytes = (eng.expert_cache_mib || 0) * 1048576;
-  $("slots-text").textContent = eng.expert_slots ? `${fmt(eng.expert_slots)} · ${gb(cacheBytes)} GB` : "–";
-  $("slots-bar").style.width = hw.gpu_mem_total ? `${Math.min(100, (100 * cacheBytes) / hw.gpu_mem_total)}%` : "0%";
+  renderVram(eng, hw);
   $("ram-text").textContent = hw.ram_total ? `${gb(hw.ram_used)} / ${gb(hw.ram_total, 0)} GB` : "–";
   const ramPct = hw.ram_total ? (100 * hw.ram_used) / hw.ram_total : 0;
   $("ram-bar").style.width = `${ramPct}%`;
@@ -785,6 +783,56 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   all.textContent = reqShowAll ? "Show fewer" : `Show all (${kept})`;
   $("req-wrap").classList.toggle("all", reqShowAll);
   $("req-totals").textContent = renderTotals(totals);
+}
+
+// What fills the GPU: the engine's parts (INFO vram_*_mib: what its startup steps took), the rest of its process (fdinfo
+// now, less the parts: the runtime, small buffers, what requests allocated since), other programs and the free memory.
+// An engine that reports no parts: the expert cache alone, as before.
+const VRAM_PARTS = [
+  ["weights", "Model weights", "Dense tensors: attention, shared experts, embeddings, the output head."],
+  ["pool", "Expert cache", "Routed experts kept on the GPU."],
+  ["kv", "KV cache", "The context's keys and values (and the indexer's) as allocated at the start; a growing KV shows up under the rest."],
+  ["drafter", "Drafter", "The speculative drafter's weights and buffers (MTP / DFlash2 / DFly2)."],
+  ["act", "Activations", "Working buffers: the prompt path, the verifier, graphs and scratch."],
+  ["rest", "Runtime & the rest", "What the engine's process holds beyond the parts: the GPU runtime's context, small buffers, and growth since the start."],
+  ["other", "Other programs", "VRAM held by processes that are not the engine (the desktop, a browser, another model)."],
+];
+function renderVram(eng, hw) {
+  const MiB = 1048576, bar = $("vram-bar"), leg = $("vram-legend");
+  const total = hw.gpu_mem_total || (eng.vram_total_mib || 0) * MiB;
+  if (eng.vram_weights_mib == null || !total) {
+    const cacheBytes = (eng.expert_cache_mib || 0) * MiB;
+    $("slots-text").textContent = eng.expert_slots ? `experts ${fmt(eng.expert_slots)} · ${gb(cacheBytes)} GB` : "–";
+    bar.innerHTML = `<div class="st-progress__bar" style="width:${total ? Math.min(100, (100 * cacheBytes) / total) : 0}%"></div>`;
+    leg.hidden = true;
+    return;
+  }
+  const b = {};
+  for (const k of ["weights", "pool", "kv", "drafter", "act"]) b[k] = (eng[`vram_${k}_mib`] || 0) * MiB;
+  const parts = b.weights + b.pool + b.kv + b.drafter + b.act;
+  const used = hw.gpu_mem_used != null ? hw.gpu_mem_used : total - (eng.vram_free_mib || 0) * MiB;
+  if (eng.vram_own_mib != null) {
+    const own = eng.vram_own_mib * MiB;
+    b.rest = Math.max(0, own - parts);
+    b.other = Math.max(0, used - Math.max(own, parts));
+  } else {   // no fdinfo: the engine's runtime and other programs together
+    b.rest = Math.max(0, used - parts);
+    b.other = 0;
+  }
+  const free = Math.max(0, total - used);
+  const pct = (x) => `${(100 * x) / total}%`;
+  const rows = VRAM_PARTS.filter(([k]) => b[k] > 0);
+  bar.innerHTML = rows.map(([k, label]) =>
+    `<div class="vram-seg vram-seg--${k}" style="width:${pct(b[k])}" title="${esc(label)}: ${gb(b[k])} GB"></div>`).join("");
+  $("slots-text").textContent = `${gb(used)} / ${gb(total, 0)} GB`;
+  const restLabel = eng.vram_own_mib == null ? "Runtime & other programs" : null;
+  leg.innerHTML = rows.map(([k, label, tip]) => {
+    const name = k === "rest" && restLabel ? restLabel : label;
+    const extra = k === "pool" && eng.expert_slots ? ` · ${fmt(eng.expert_slots)} experts` : "";
+    return `<li title="${esc(tip)}"><span class="ctx-key vram-key--${k}"></span><span>${esc(name)}</span>` +
+           `<span class="muted">${gb(b[k], b[k] < 1073741824 ? 2 : 1)} GB${extra}</span></li>`;
+  }).join("") + `<li title="Unused VRAM on this GPU."><span class="ctx-key vram-key--free"></span><span>Free</span><span class="muted">${gb(free, free < 1073741824 ? 2 : 1)} GB</span></li>`;
+  leg.hidden = false;
 }
 
 function facts(el, rows) {
