@@ -38,4 +38,20 @@ else:
     eng = setup.build_engine({"arch": nums[0], "archs": nums}, a.vision, True, llama,
                              toolkit=int(a.cuda) if a.cuda else None)
 print(f"engine: {eng}")
+
+# the other engines: each model shape compiled at its own geometry (q4_lite = Qwen4-35B-A3B), into terminal/engine-<shape>/
+from strata_control import shape_engine
+gpu = {"arch": archs[0], "archs": archs} if hip else {"arch": int(archs[0]), "archs": [int(x) for x in archs]}
+shapes = [setup.Q4_LITE_SHAPE, shape_engine.HY4_SHAPE, shape_engine.INKLING_SHAPE, shape_engine.LING32_SHAPE]
+failed = []
+for shape in shapes:
+    try:
+        out = setup.build_shape_engine(shape, gpu, hip, cuda_tk=int(a.cuda) if a.cuda else None, yes=True)
+        print(f"{shape} engine: {out}")
+    except (SystemExit, OSError) as exc:         # setup.fail() exits, a copy/build error raises: keep going, report at the end
+        print(f"{shape}: {exc}")
+        print(f"{shape} engine: NOT built (see above)")
+        failed.append(shape)
+if failed:
+    raise SystemExit(f"not built: {', '.join(failed)}")
 EOF
