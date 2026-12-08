@@ -70,6 +70,7 @@ from jinja2 import TemplateSyntaxError
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a module
+from serve import vram_map  # noqa: E402  (the Monitor's map of the GPU)
 from serve.server_parts.anthropic_api import (  # noqa: F401  (moved unchanged, file split)
     THINKING_SIGNATURE,
     anthropic_collect,
@@ -6569,6 +6570,11 @@ class Service:
             engine["ling32"] = ling32_kind.stats_view(getattr(self.engine, "info", None), getattr(self.engine, "last", None), getattr(self.engine, "stat", None), self.totals, args=(getattr(self.engine, "spawn", None) or (None, []))[1])
         if getattr(self.engine, "nemochonk_engine", False) is True:   # NemoChonk-Nano-95B-A7B: the memory tier, experts per tier, tok/s (serve/nemochonk_kind.py)
             engine["nemochonk"] = nemochonk_kind.stats_view(getattr(self.engine, "info", None), getattr(self.engine, "last", None), getattr(self.engine, "stat", None), self.totals)
+        if "vram_weights_mib" in engine:                   # the Monitor's map of the GPU: what the engine's process holds now
+            proc = getattr(self.engine, "proc", None)
+            own = vram_map.own_vram_bytes(getattr(proc, "pid", None)) if proc is not None else None
+            if own is not None:
+                engine["vram_own_mib"] = own >> 20
         if getattr(self.vision, "cpu_note", None):         # the card had no room for the picture reader: the Terminal says so in its summary
             engine["vision_note"] = self.vision.cpu_note
         tel = self.telemetry.snapshot() if getattr(self, "telemetry", None) else {"now": {}, "history": {}, "static": {}}

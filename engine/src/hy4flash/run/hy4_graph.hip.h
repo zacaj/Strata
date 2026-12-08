@@ -2806,6 +2806,16 @@ public:
         fprintf(stderr, "[runner] sparse KV + IndexPool moved to pinned host memory (%d positions, %.2f GB, %.2f s)\n", max_ctx, host_big_bytes / 1e9, now_s() - t0);
     }
     // Grow sparse KV + IndexPool in elastic VRAM increments (4096/8192/16384); fall back cleanly to pinned host memory if VRAM runs out
+    /// the KV cache's VRAM now (SWA rings, sparse MLA KV + IndexPool while in VRAM) - the Monitor's map of the GPU
+    size_t kv_vram_bytes() const {
+        size_t b = 0;
+        for (int il = 0; il < c.n_layers; ++il) {
+            if (c.is_swa[il]) b += mla_cache_bytes(ring, kv_q8);
+            else if (!kv_is_host)
+                b += mla_cache_bytes(slots_sparse, kv_q8) + (size_t)(kv_alloc_pos + 8) * 256 * 2 + (size_t)(kv_alloc_pos / 4 + 8) * 128 * 2;
+        }
+        return b;
+    }
     void kv_grow_to(int need) {
         if (kv_is_host || need <= kv_alloc_pos) return;
         const int kv_step = getenv("HY4_KV_STEP_SLOTS") ? std::max(4096, atoi(getenv("HY4_KV_STEP_SLOTS"))) : 16384;

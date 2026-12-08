@@ -165,8 +165,10 @@
             <li id="ctx-row-free" title="Room left in this model&rsquo;s context window."><span class="ctx-key ctx-key--free"></span><span>Free</span><span class="muted" id="ctx-leg-free">&ndash;</span></li>
           </ul>
           <p class="small muted ctx-note" id="ctx-note" hidden>Waiting in the queue</p>
-          <div class="bar-row"><span>Experts in VRAM</span><span class="muted" id="slots-text">&ndash;</span></div>
-          <div class="st-progress"><div class="st-progress__bar" id="slots-bar" style="width:0%"></div></div>
+          <div class="bar-row"><span>VRAM</span><span class="muted" id="slots-text">&ndash;</span></div>
+          <div class="st-progress vram-bar" id="vram-bar"><div class="st-progress__bar" id="slots-bar" style="width:0%"></div></div>
+          <!-- what fills the GPU: the engine's INFO vram_*_mib (its startup steps) and its process's fdinfo now -->
+          <ul class="ctx-legend vram-legend" id="vram-legend" hidden></ul>
           <div class="bar-row"><span>System RAM</span><span class="muted" id="ram-text">&ndash;</span></div>
           <div class="st-progress" id="ram-progress"><div class="st-progress__bar" id="ram-bar" style="width:0%"></div></div>
           <div class="bar-row"><span>GPU temperature</span><span class="muted" id="temp-text">&ndash;</span></div>
