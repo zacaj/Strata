@@ -6,11 +6,54 @@ It asks for a short name, suggesting one from the file name. If the pack step sa
 import json, os, re, shutil, struct, subprocess, sys
 from pathlib import Path
 
-ROOT = Path(r"C:\programs\Strata")
-PACKS = Path(r"C:\programs\Strata-data\packs")
-PY = str(ROOT / ".venv" / "Scripts" / "python.exe")
+ROOT = Path(__file__).resolve().parent  # the repo folder this script sits in (was C:\programs\Strata)
+# On Linux the data folder, the generated strata-*.json / traces and the serve folder live in terminal/ (as the run-*.sh files do).
+HOME = ROOT if os.name == "nt" else ROOT / "terminal"
+DATA = HOME / "data"
+
+
+def data_dir():
+    """The data folder Strata's own settings name ("data_dir" in settings.json): packs/, mtp/, dflash2/ live in it. Never a guessed folder."""
+    if os.name == "nt":
+        settings = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "Strata" / "settings.json"
+    else:
+        settings = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "strata" / "settings.json"
+    try:
+        d = json.loads(settings.read_text()).get("data_dir")
+    except (OSError, ValueError):
+        d = None
+    if not d:
+        sys.exit(f'no "data_dir" in {settings}: set it there, or set STRATA_PACKS to the packs folder')
+    return Path(d)
+
+
+PACKS = Path(os.environ["STRATA_PACKS"]) if os.environ.get("STRATA_PACKS") else data_dir() / "packs"
+PY = sys.executable  # the interpreter that runs this script (the venv's, when launched by prepare-model.sh)
 TEMPLATE = ROOT / "model-template.json"  # settings every generated config starts from; not strata-*.json, which START-HERE lists as models
 SPEC_FLAGS = ("--spec", "--mtp", "--spec-min-p")   # speculative decoding: a native pack needs it
+
+
+def template():
+    """The settings every generated config starts from. On Linux: the Windows template adjusted to match
+    terminal/strata-gyro-m.json (the component engine, the terminal folder, HIP, its runtime settings)."""
+    c = json.loads(TEMPLATE.read_text())
+    c["exe"] = str(ROOT / "build" / "strata.exe")
+    if os.name == "nt":
+        return c
+    c["exe"] = "component:strata-engine"           # the linux-x86_64-hip-local component (tools/hy4-local.sh)
+    c["cwd"] = str(ROOT / "terminal")
+    c["backend"] = "hip"
+    c["parallel"] = 2
+    c["reasoning_effort"] = "medium"
+    c["fit_max_tokens"] = True
+    c["vram_elastic"] = True
+    c["sampling"]["temperature"] = 1.0
+    c.pop("lib_dirs", None)                        # Windows CUDA runtime; ROCm libs are machine-specific
+    c.pop("gpu", None)
+    c.pop("gpus_asked", None)
+    i = c["args"].index("--mtp") + 1
+    c["args"][i] = str(PACKS.parent / "mtp" / "rt")
+    return c
 
 
 def run(*cmd, capture=False):
@@ -80,18 +123,17 @@ def prepare_a3b(gguf, name):
     if not tokenizers:
         sys.exit(f"no tokenizer folder under {PACKS} to borrow: install any Qwen3.6 model once (strata launch --family qwen36)")
     tokenizer = tokenizers[0]
-    serve_json = ROOT / f"strata-{name}.json"
+    serve_json = HOME / f"strata-{name}.json"
     if serve_json.exists() and not ask(f"{serve_json.name} exists. Rewrite it from the template "
                                        "(loses its calibrated and hand-edited settings)?"):
         print(f"Kept {serve_json.name}")
     else:
-        c = json.loads(TEMPLATE.read_text())
+        c = template()
         c["args"] = ["--native", str(gguf), "--max-context", "32768", "--prefill", "auto", "--mtp", "2"]
         c["tokenizer"] = str(tokenizer)
         c["model_name"] = name
         c["arch"] = "qwen35moe"
-        c["log"] = str(ROOT / f"strata-{name}.log")
-        c["exe"] = str(ROOT / "build" / "strata.exe")
+        c["log"] = str(HOME / f"strata-{name}.log")
         c.pop("sampling", None)          # the template's are Flash-Next's; the server has this family's own
         serve_json.write_text(json.dumps(c, indent=2) + "\n")
         print(f"Wrote {serve_json.name} (tokenizer: {tokenizer})")
@@ -104,7 +146,7 @@ def main():
     args = sys.argv[1:]
     if not args:
         sys.exit(__doc__)
-    gguf = Path(args.pop(0)).resolve()
+    gguf = Path(args.pop(0)).absolute()  # not resolve(): shards are often symlinks into shared/, and the name must keep its -0000N-of-0000M pattern
     if not gguf.is_file():
         sys.exit(f"not found: {gguf}")
     pack_opts = args
@@ -122,8 +164,8 @@ def main():
     if a3b:
         return prepare_a3b(gguf, name)
     pack = PACKS / name
-    profile = ROOT / "data" / f"expert-profile-{name}.bin"
-    traces = ROOT / f"traces-{name}"
+    profile = DATA / f"expert-profile-{name}.bin"
+    traces = HOME / f"traces-{name}"
 
     # The shard that carries the PLE table: shard 2 in ISTA's files, shard 1 in Groot's.
     ple = None
@@ -141,8 +183,9 @@ def main():
     if (pack / "tokenizer").exists() and not ask(f"{pack} exists. Repack?"):
         pass
     else:
-        os.environ["STRATA_GGUF_PY"] = r"C:\programs\agention-llama.cpp\gguf-py"
-        cmd = [PY, r"terminal\tools\iq_pack.py", "--gguf", str(gguf), "--out", str(pack), *pack_opts]
+        if os.name == "nt":
+            os.environ["STRATA_GGUF_PY"] = r"C:\programs\agention-llama.cpp\gguf-py"
+        cmd = [PY, str(ROOT / "terminal" / "tools" / "iq_pack.py"), "--gguf", str(gguf), "--out", str(pack), *pack_opts]
         rc, out = run(*cmd, capture=True)
         if rc and "--compat-bf16" in out and "--compat-bf16" not in pack_opts and ask("The pack step needs --compat-bf16 (dequantizes those small projections to BF16). Retry with it?"):
             rc, out = run(*cmd, "--compat-bf16", capture=True)
@@ -153,7 +196,7 @@ def main():
 
     def set_profile(a, prof):
         # A native pack needs --spec, and --spec needs a profile whose layers x experts match the model.
-        tmpl = json.loads(TEMPLATE.read_text())["args"]
+        tmpl = template()["args"]
         if "--expert-profile" in a:
             i = a.index("--expert-profile")
             del a[i:i + 2]
@@ -164,7 +207,7 @@ def main():
                 a += [flag, tmpl[tmpl.index(flag) + 1]]
 
     def config(prof, log, serve):
-        c = json.loads(TEMPLATE.read_text())
+        c = template()
         a = c["args"]
         def put(flag, val):
             if flag in a:
@@ -177,7 +220,6 @@ def main():
         if ple:
             put("--ple-gguf", str(ple))
         set_profile(a, prof)
-        c["exe"] = str(ROOT / "build" / "strata.exe")   # the one build: build-strata.bat (and setup) build here
         c["tokenizer"] = str(pack / "tokenizer")
         c["model_name"] = name
         c["log"] = str(ROOT / log)
@@ -193,7 +235,7 @@ def main():
     shape = (meta[f"{arch}.block_count"], meta[f"{arch}.expert_count"])
     have_profile = profile.exists()
     stand_in = None
-    for cand in sorted((ROOT / "data").glob("expert-profile*.bin")):
+    for cand in sorted(DATA.glob("expert-profile*.bin")):
         if cand != profile and profile_shape(cand) == shape:
             stand_in = cand
             break
@@ -201,8 +243,8 @@ def main():
         sys.exit(f"no profile in the data folder fits {shape[0]} layers x {shape[1]} experts to start from")
     current = profile if have_profile else stand_in
 
-    serve_json = ROOT / f"strata-{name}.json"
-    trace_json = ROOT / f"trace-{name}.json"            # also kept out of START-HERE's list
+    serve_json = HOME / f"strata-{name}.json"
+    trace_json = HOME / f"trace-{name}.json"            # also kept out of START-HERE's list
     # An existing config may hold calibrated or hand-tuned settings: keep it unless asked.
     if not serve_json.exists() or ask(f"{serve_json.name} exists. Rewrite it from the template "
                                       "(loses its calibrated and hand-edited settings)?"):
@@ -219,9 +261,9 @@ def main():
 
     # 1. The expert profile: which experts this model uses most, so the hot ones start in VRAM.
     if ask("Build the expert profile now (~30 min, server must be stopped)?"):
-        run(PY, r"tools\collect_profile_traces.py", str(trace_json), str(traces), "--mode", "routing")
+        run(PY, str(ROOT / "terminal" / "tools" / "collect_profile_traces.py"), str(trace_json), str(traces), "--mode", "routing")
         parts = [f"{t}:1" for t in sorted(traces.glob("c*.trace"))]
-        run(PY, r"tools\make_profile_mix.py", *parts, "--n-expert", str(shape[1]), "--out", str(profile))
+        run(PY, str(ROOT / "terminal" / "tools" / "make_profile_mix.py"), *parts, "--n-expert", str(shape[1]), "--out", str(profile))
         cfg = json.loads(serve_json.read_text())
         set_profile(cfg["args"], profile)
         serve_json.write_text(json.dumps(cfg, indent=2) + "\n")
