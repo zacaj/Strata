@@ -10223,11 +10223,14 @@ def shape_engine_cuda_defs(gpu: dict, toolkit, yes: bool) -> list:
                                *toolkit_root_defs(nvcc)])
 
 
+Q4_LITE_SHAPE = "q4_lite"       # strata_control/shape_engine.py's shape of Qwen4-35B-A3B (its program is `strata`, built at its own geometry)
+
+
 def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool = False) -> Path | None:
     """Compile a shape engine (`hy4` -> `strata-hy4`, `inkling2` -> `strata-inkling`) locally from `engine/` when `--build` is passed (#6588).
     Returns the installed engine directory containing the built executable + `BUILD.json`, or None if unsupported."""
     from strata_control import shape_engine
-    if shape not in (shape_engine.HY4_SHAPE, shape_engine.INKLING_SHAPE, shape_engine.LING32_SHAPE):
+    if shape not in (shape_engine.HY4_SHAPE, shape_engine.INKLING_SHAPE, shape_engine.LING32_SHAPE, Q4_LITE_SHAPE):
         return None
     src = engine_src()
     if not (src / "CMakeLists.txt").is_file():
@@ -10243,7 +10246,30 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
     cfg_cmd = [cmake, "-S", str(src), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release"]
     if ninja:
         cfg_cmd += ["-G", "Ninja"]
-    if shape == shape_engine.HY4_SHAPE:
+    lib_dirs: list = []
+    if hip:                                   # the same ROCm setup as build_engine_hip: the compiler, the HIP headers, the libraries
+        archs = sorted(set(gpu.get("archs") or [gpu["arch"]]))
+        root, dirs = rocm_root(archs)
+        libs = [str(Path(d).parent) for d in dirs[1:]]
+        bitcode = next((p for p in (root / "lib" / "llvm" / "amdgcn" / "bitcode", root / "amdgcn" / "bitcode") if p.is_dir()),
+                       root / "amdgcn" / "bitcode")
+        os.environ.update({"HIP_PLATFORM": "amd", "HIP_COMPILER": "clang", "HIP_RUNTIME": "rocclr", "ROCM_PATH": str(root),
+                           "HIP_PATH": str(root)})
+        os.environ["LD_LIBRARY_PATH"] = os.pathsep.join(dirs + [os.environ.get("LD_LIBRARY_PATH", "")]).rstrip(os.pathsep)
+        os.environ["PATH"] = os.pathsep.join([str(root / "bin"), str(rocm_clang(root).parent), os.environ.get("PATH", "")])
+        lib_dirs = dirs
+        cfg_cmd += ["-DCMAKE_HIP_ARCHITECTURES=" + ";".join(archs),
+                    f"-DCMAKE_HIP_COMPILER={rocm_clang(root)}", f"-DCMAKE_HIP_COMPILER_ROCM_ROOT={root}",
+                    "-DCMAKE_PREFIX_PATH=" + ";".join([str(root), *libs]),
+                    f"-DCMAKE_HIP_FLAGS=-isystem {root}/include --rocm-path={root} --rocm-device-lib-path={bitcode}"]
+    if shape == Q4_LITE_SHAPE:                # the Qwen4-35B-A3B geometry (engine/include/strata/core/geometries/q4_lite.hpp): its own program, `strata`
+        cfg_cmd += ["-DSTRATA_GEOMETRY=q4_lite", "-DSTRATA_BUILD_TESTS=OFF"]
+        if hip:
+            cfg_cmd += ["-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_ENABLE_CUDA=OFF"]
+        else:
+            cfg_cmd += ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_ENABLE_HIP=OFF", *shape_engine_cuda_defs(gpu, cuda_tk, yes)]
+        target = "strata"
+    elif shape == shape_engine.HY4_SHAPE:
         cfg_cmd += ["-DSTRATA_BUILD_HY4=ON", "-DSTRATA_BUILD_INKLING=OFF", "-DSTRATA_BUILD_TESTS=OFF"]
         if hip:
             cfg_cmd += ["-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_ENABLE_CUDA=OFF"]
@@ -10252,7 +10278,11 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
         target = "strata-hy4"
     elif shape == shape_engine.LING32_SHAPE:
         cfg_cmd += ["-DSTRATA_BUILD_LING32=ON", "-DSTRATA_BUILD_HY4=OFF", "-DSTRATA_BUILD_INKLING=OFF", "-DSTRATA_BUILD_TESTS=OFF"]
-        cfg_cmd += ["-DLING32_CUDA=ON", "-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_ENABLE_HIP=OFF"]       # NVIDIA only for now (P4 brings the other backends)
+        if hip:                               # AMD: the same sources through the HIP shim (engine/src/ling32 LING32_HIP), for the cards named here
+            cfg_cmd += ["-DLING32_HIP=ON", "-DLING32_HIP_ARCH=" + ";".join(archs), "-DLING32_CUDA=OFF", "-DSTRATA_ENABLE_CUDA=OFF", "-DSTRATA_ENABLE_HIP=OFF",
+                        "-DCMAKE_POSITION_INDEPENDENT_CODE=ON"]    # the static ling32 core links into the HIP executable: ld.lld needs -fPIC (R_X86_64_32S)
+        else:
+            cfg_cmd += ["-DLING32_CUDA=ON", "-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_ENABLE_HIP=OFF"]
         target = "strata-ling32"
     else:
         cfg_cmd += ["-DSTRATA_BUILD_INKLING=ON", "-DSTRATA_BUILD_HY4=OFF", "-DSTRATA_BUILD_TESTS=OFF"]
@@ -10276,11 +10306,14 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
     if built is None:
         fail(f"local build of {target} finished but {exe_name} was not found in {build_dir}")
     dst = out_dir / exe_name
-    shutil.copy2(built, dst)
+    tmp = dst.with_name(dst.name + ".new")        # a copy over a running engine fails (text file busy): write beside it, then rename
+    shutil.copy2(built, tmp)
+    os.replace(tmp, dst)
     if not WIN:
         dst.chmod(dst.stat().st_mode | 0o755)
     meta = {"version": "local", "backend": "hip" if hip else ("metal" if sys.platform == "darwin" else "cuda"),
-            "source": "local", "shape": shape, "entrypoint": exe_name}
+            "source": "local", "shape": shape, "entrypoint": exe_name, "archs": sorted(set(gpu.get("archs") or [gpu.get("arch")])) if hip else None,
+            "lib_dirs": lib_dirs}
     (out_dir / "BUILD.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     ok(f"built {target} locally: {dst}")
     return out_dir

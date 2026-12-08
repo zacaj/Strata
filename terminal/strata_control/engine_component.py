@@ -162,13 +162,18 @@ def package_lib_dirs(folder) -> list[str]:
     folder = Path(folder)
     dirs = [str(folder)]
     try:
-        names = json.loads((folder / "BUILD.json").read_text(encoding="utf-8-sig")).get("lib_dirs") or []
+        meta = json.loads((folder / "BUILD.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, AttributeError):
-        names = []
+        meta = {}
+    names = meta.get("lib_dirs") or []
+    # a local build (BUILD.json source "local-hip" etc., written on this computer) names its ROCm folder absolutely
+    local = str(meta.get("source") or "").startswith("local")
     for name in names:
-        if not isinstance(name, str) or not name or Path(name).is_absolute() or ".." in Path(name).parts:
+        if not isinstance(name, str) or not name or ".." in Path(name).parts:
             continue
-        path = folder / name
+        if Path(name).is_absolute() and not local:
+            continue
+        path = Path(name) if Path(name).is_absolute() else folder / name
         if path.is_dir() and str(path) not in dirs:
             dirs.append(str(path))
     return dirs
@@ -1442,6 +1447,10 @@ def local_build_exe(name: str) -> Path | None:
     if shape is None and name not in ("", COMPONENT_ID):
         return None
     exe = shape_engine.exe_name(shape)
+    if shape is not None:
+        # a shape's own build (build.sh: terminal/engine-<shape>/, its geometry's program): never the main engine's build, even when the name is the same (q4_lite's `strata`)
+        own = CHECKOUT / "terminal" / f"engine-{shape}" / exe
+        return own if own.is_file() else None
     found = [p for g in _BUILD_GLOBS for p in CHECKOUT.glob(g.format(exe=exe)) if p.is_file()]
     return max(found, key=lambda p: p.stat().st_mtime) if found else None
 
