@@ -134,7 +134,7 @@ if COALESCE_PREFILL == 0 and not os.environ.get("STRATA_COALESCE_PREFILL") and o
     if _q4f.halo_q4_active():
         COALESCE_PREFILL = 16
 from serve.server_parts.core import (  # noqa: F401  (moved unchanged, file split)
-    EFFECTIVE_SAMPLING_KEYS, _positive_int, engine_params,
+    EFFECTIVE_SAMPLING_KEYS, _positive_int, engine_params, engine_settings,
     Detokenizer,
     NO_LINE,
     OPENAI_MAX_STOP,
@@ -4620,6 +4620,7 @@ class Service:
         self.codex_compaction_cache = False           # #924 (opt-in): a Codex compaction is rendered with its conversation's tools
         self.codex_thread_titles = False              # #923 (opt-in): answer Codex's thread-title turns without the engine
         self.sampling_defaults = dict(sampling_defaults or {})   # the run config's `sampling` block
+        self.engine_settings = {}                     # drafting / draft_max / kv_k / kv_v of the engine's launch args (set at start-up)
         self.model_arch = None                        # the config's family ("qwen4exp", "qwen35moe"): None = no model-card defaults
         self.shared = {}                              # the web app's Chat settings for every client (POST /settings)
         self.shared_path = None                       # where they are kept between starts (next to the config)
@@ -7298,6 +7299,7 @@ class Service:
             "reasoning_tokens": thinking_n, "answer_tokens": n - thinking_n,
             "prompt_tokens": prepared.get("prompt_tokens"), "context": prepared.get("context"),
             "answer_room": self.answer_room, "fit_max_tokens": self.fit_max_tokens})
+        done["effective"].update(self.engine_settings)      # drafting, draft_max, kv_k, kv_v: how the engine was started
         if budget_notes:
             done["effective"]["notes"] = budget_notes
         if (sampling or {}).get("strata_defaulted"):
@@ -10362,6 +10364,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                   sampling_defaults=sampling_defaults,
                   fit_max_tokens=a.fit_max_tokens or (not a.no_fit_max_tokens and cfg.get("fit_max_tokens") is not False))
     svc.launch_attestation = launch_attestation
+    svc.engine_settings = engine_settings((getattr(engine, "spawn", None) or (None, []))[1])
     if cfg.get("arch") == "hy4-flash" and "--vision-shard" in cfg.get("args", []) and a.engine == "strata":
         svc.vision = Hy4FlashPictures(tmp_dir=Path(cfg["log"]).parent / "hy4-flash-pictures" if cfg.get("log") else None)
     svc.offline = a.offline

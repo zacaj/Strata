@@ -362,6 +362,29 @@ EFFECTIVE_SAMPLING_KEYS = ("temperature", "top_p", "top_k", "min_p", "repetition
                            "thinking_budget_tokens")
 
 
+def engine_settings(args) -> dict:
+    """The drafting and KV-cache settings the engine was started with (its launch args), for strata_effective: the
+    drafter (--draft kind, else mtp when the draft layer is loaded, else off), its draft length (--spec N), and the
+    cache types (--kv, or --cache-type-k / --cache-type-v). Keys the args do not name are left out."""
+    def after(flag):
+        for i, a in enumerate(args):
+            if a == flag and i + 1 < len(args):
+                return args[i + 1]
+            if a.startswith(flag + "="):
+                return a.split("=", 1)[1]
+        return None
+    out = {"drafting": after("--draft") or ("mtp" if "--mtp" in args else "off")}
+    if out["drafting"] != "off" and after("--spec") is not None:
+        out["draft_max"] = after("--spec")
+    if after("--kv") is not None:
+        out["kv_k"] = out["kv_v"] = after("--kv")
+    else:
+        for key, flag in (("kv_k", "--cache-type-k"), ("kv_v", "--cache-type-v")):
+            if after(flag) is not None:
+                out[key] = after(flag)
+    return out
+
+
 def _positive_int(v) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and v > 0
 
