@@ -16,6 +16,13 @@
 
 namespace strata::ink {
 
+// STRATA_INK_DFLASH2_TRACE=1: one line per draft step, in the same format as the HIP build ("[df2] -> nd N"), for depth statistics.
+static inline bool df2_trace_on() {
+    static const bool on = std::getenv("STRATA_INK_DFLASH2_TRACE") != nullptr;
+    return on;
+}
+
+
 // ---- NeoX Half-Split RoPE (theta = 1e6) + Per-Head RMSNorm ----
 __global__ void __launch_bounds__(128) k_dspark_rmsnorm_rope(
     float* __restrict__ x,               // [M, H, 128]
@@ -2456,6 +2463,7 @@ struct InkDSpark {
             want = best_m;
             last_pred_etok = pref_p[best_m - 1];
             last_m = best_m;
+            if (df2_trace_on()) std::fprintf(stderr, "[df2] -> nd %d pred_etok %.2f\n", best_m - 1, pref_p[best_m - 1]);
         }
         out_tree = InkTreeSpec{};
         for (int i = 0; i < want; ++i) {
@@ -2575,6 +2583,7 @@ struct InkDSpark {
             want = best_m;
             last_pred_etok = pref_p[best_m - 1];
             last_m = best_m;
+            if (df2_trace_on()) std::fprintf(stderr, "[df2] -> nd %d pred_etok %.2f\n", best_m - 1, pref_p[best_m - 1]);
         }
 
         uint8_t keep[kInkBeamPoolCap] = {};
