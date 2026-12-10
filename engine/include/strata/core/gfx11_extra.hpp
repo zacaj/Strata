@@ -107,11 +107,15 @@ inline std::vector<std::pair<std::string, std::string>> gfx11_discrete_wmma_env(
         {"STRATA_HC_UPMIX", "1"},
         {"STRATA_PF_FUSED", "1"},
         {"STRATA_PF_F16", "2"},
+        // IQ2/IQ3/IQ4_XS down in the fused prompt kernel when n_ff % 256 == 0 (q4_lite; from Carnelian 4d757d7dd).
+        {"STRATA_NH_IQD", "1"},
         {"STRATA_PF_DM16", "1"},
         {"STRATA_PF_P1A", "1"},
         {"STRATA_PF_P1A_L2", "1"},
         {"STRATA_DFLASH_WMMA", "1"},
         {"STRATA_HIP_FAST_DEC", "1"},
+        // >=100K Q6_K output heads stay unpacked on the Wave32 DPP kernel (from Carnelian 3d3275076).
+        {"STRATA_Q6_RDNA_WIDE", "1"},
     };
     return t;
 }

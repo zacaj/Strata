@@ -62,7 +62,7 @@ int main() {
         CHECK(ex_win.size() == 27);
         CHECK(!has_kv(ex_lin, "STRATA_ATTN_LANECELL", "1"));
 #endif
-        CHECK(wm.size() == 13);
+        CHECK(wm.size() == 15);
         CHECK(has_kv(ex_lin, "STRATA_GDN_HEAD", "1"));
         CHECK(has_kv(ex_lin, "STRATA_GDN_PP", "2"));
         CHECK(has_kv(ex_lin, "STRATA_ATTN_V3", "1"));
@@ -84,6 +84,8 @@ int main() {
         CHECK(has_kv(wm, "STRATA_PF_P1A_L2", "1"));
         CHECK(has_kv(wm, "STRATA_DFLASH_WMMA", "1"));
         CHECK(has_kv(wm, "STRATA_HIP_FAST_DEC", "1"));
+        CHECK(has_kv(wm, "STRATA_NH_IQD", "1"));
+        CHECK(has_kv(wm, "STRATA_Q6_RDNA_WIDE", "1"));
         CHECK(!has_kv(ex_lin, "STRATA_VERIFY_DEVICE_HITS", "1"));
         CHECK(gfx11_prefill_share_default(g, false));
     }
