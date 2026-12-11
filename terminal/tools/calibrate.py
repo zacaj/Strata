@@ -305,9 +305,10 @@ def run(cfg: dict, say=print, start_engine=None, *, progress=None, cancel_event=
                                log=cfg.get("log"), progress=progress, cancel_event=cancel_event)
         if progress is None and cancel_event is None:
             return measure(args, ids_list, start_engine, say, host_worker_extras(), doc_prompt(tok),
-                           hip=cfg.get("backend") == "hip")
+                           hip=cfg.get("backend") == "hip", attn_pair=cfg.get("arch") in ATTN_PAIR_ARCHES)
         return measure(args, ids_list, start_engine, say, host_worker_extras(), doc_prompt(tok),
-                       hip=cfg.get("backend") == "hip", progress=progress, cancel_event=cancel_event)
+                       hip=cfg.get("backend") == "hip", attn_pair=cfg.get("arch") in ATTN_PAIR_ARCHES,
+                       progress=progress, cancel_event=cancel_event)
 
 
 def engine_args(cfg: dict, exe: str | None = None) -> list[str]:
@@ -366,7 +367,7 @@ def sweep(s, values: list, base_tune: dict, key: str, label: str, say,
 
 
 def measure(base_args: list[str], ids_list, start_engine, say=print, extra_workers=(), long_prompt=None, hip: bool = False,
-            *, progress=None, cancel_event=None) -> dict:
+            attn_pair: bool = False, *, progress=None, cancel_event=None) -> dict:
     t0 = time.time()
     report: dict = {}
     _check_cancel(cancel_event)
@@ -501,6 +502,13 @@ def measure(base_args: list[str], ids_list, start_engine, say=print, extra_worke
             base_rate = statistics.median(by_fork["1"])
         elif by_fork.get("0"):
             base_rate = statistics.median(by_fork["0"])
+    # 7. the attention pair (engines that read it; a restart each), with everything chosen so far.  Its variables are written
+    # to "env" whichever wins, so the config states the choice.
+    if attn_pair:
+        pair, pair_rate = measure_attn_pair(apply(base_args, settings), start_engine, env, ids_list, say, report, cancel_event)
+        env.update(pair)
+        if pair_rate:
+            base_rate = pair_rate
     report["seconds"] = round(time.time() - t0)
     report["tok_s"] = round(base_rate, 1) if base_rate else None
     _check_cancel(cancel_event)
@@ -968,6 +976,34 @@ def measure_hy4(base_args: list[str], ids_list, start_engine, say=print, extra_w
     return {"settings": settings, "env": env_out, "report": report}
 
 
+# ---- The attention pair: two engine environment variables, read at start, so a restart each.  They are one choice, not two checks:
+# ATTN_PAIR_PRE75 (lane-cell off, PRE75 on) against ATTN_PAIR_DEFAULT (lane-cell on, PRE75 off).  Only the engines that read them
+# (ATTN_PAIR_ARCHES); the winner is written to the config's "env" either way, so the choice is explicit.
+ATTN_PAIR_ARCHES = ("qwen4exp_q4_lite",)
+ATTN_PAIR_DEFAULT = {"STRATA_ATTN_LANECELL": "1", "STRATA_ATTN_PRE75": "0", "STRATA_ATTN_PRE75_SLOTS": "0"}
+ATTN_PAIR_PRE75 = {"STRATA_ATTN_LANECELL": "0", "STRATA_ATTN_PRE75": "1", "STRATA_ATTN_PRE75_SLOTS": "1"}
+ATTN_PAIR_KEYS = tuple(ATTN_PAIR_DEFAULT)
+ATTN_PAIR_ROUNDS = 2               # starts per candidate, alternating order (each start gives two rates)
+
+
+def measure_attn_pair(tuned: list[str], start_engine, env: dict, ids_list, say, report, cancel_event=None):
+    """Returns (the pair's variables to write, the winner's median decode rate or None).  The PRE75 pair is kept only when
+    it beats the default by more than MIN_GAIN in the medians (pick)."""
+    cands = {"default": ATTN_PAIR_DEFAULT, "pre75": ATTN_PAIR_PRE75}
+    by: dict = {k: [] for k in cands}
+    for r in range(ATTN_PAIR_ROUNDS):
+        for k in (("default", "pre75") if r % 2 == 0 else ("pre75", "default")):
+            _check_cancel(cancel_event)
+            say(f"  Measuring the attention pair {k} (restarts the engine) ...")
+            got: dict = {}
+            measure_candidate(lambda a, p=cands[k]: start_engine(a, {**env, **p}), tuned, f"attention pair {k}", say, report,
+                              got, k, ids_list, cancel_event=cancel_event)
+            by[k] += got.get(k, [])
+    report["attn_pair"] = {k: v for k, v in by.items()}
+    chosen = pick(by, "default")
+    return cands[chosen], (statistics.median(by[chosen]) if by[chosen] else None)
+
+
 def first_line(exc: Exception) -> str:
     return str(exc).strip().splitlines()[0][:300] if str(exc).strip() else type(exc).__name__
 
@@ -1051,7 +1087,7 @@ def apply(args: list[str], settings: dict, arch: str | None = None) -> list[str]
     return out
 
 
-ENV_KEYS = (SH_STREAM, HY4_THREADS)
+ENV_KEYS = (SH_STREAM, HY4_THREADS, *ATTN_PAIR_KEYS)
 
 
 def apply_env(env: dict | None, calibrated: dict | None) -> dict:
