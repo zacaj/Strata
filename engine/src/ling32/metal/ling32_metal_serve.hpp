@@ -11,6 +11,7 @@
 #pragma once
 
 #include "ling32_metal_vision.hpp"
+#include "strata/spec/draft_tally.hpp"
 
 #include <atomic>
 #include <algorithm>
@@ -38,6 +39,7 @@ struct ServeSpecResult {
     long drafted = 0, accepted = 0, cycles = 0;
     double tokens_per_verify = 0;
     int fed = 0;   // engine positions that stay fed after the request (the next request of the chat can resume there), 0: none
+    strata::spec::DraftTally tally;   // the DONE line's drafts_depth / drafts_pos (one record per verify cycle)
 };
 
 struct ServeCfg {
@@ -343,7 +345,7 @@ int serve(EngineT& E, const ServeCfg& cfg) {
             const double prompt_ms = ((made ? t_first : t_end) - t_req) * 1000.0, decode_ms = made ? (t_end - t_first) * 1000.0 : 0.0;
             proto("STAT prefetch_hit=0 h2d_mb_per_tok=0 ssd_mb_per_tok=0 decode_tps=%.2f prefill_tps=%.1f spec_accept=%.3f tok_per_verify=%.3f spec_k=%.2f", made > 1 ? (made - 1) / std::max(1e-9, decode_ms / 1000.0) : 0.0,
                   T0 / std::max(1e-9, prompt_ms / 1000.0), sr.drafted ? static_cast<double>(sr.accepted) / sr.drafted : 0.0, sr.tokens_per_verify, sr.cycles ? static_cast<double>(sr.drafted) / sr.cycles : 0.0);
-            proto("DONE %d %d %.1f %.1f %s %ld %ld %d 0 0", made, T0, prompt_ms, decode_ms, finish, sr.accepted, sr.drafted, resume);   // field 8: the resumed positions (cached_tokens)
+            proto("DONE %d %d %.1f %.1f %s %ld %ld %d 0 0%s", made, T0, prompt_ms, decode_ms, finish, sr.accepted, sr.drafted, resume, sr.tally.tail().c_str());   // field 8: the resumed positions (cached_tokens)
             continue;
         }
 

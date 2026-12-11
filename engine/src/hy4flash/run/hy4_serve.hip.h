@@ -578,6 +578,7 @@ inline int hy4_serve_main(const ServeOpts& o) {
         if (spec_path) {
             // DFly2 lossless greedy + exact probabilistic rejection sampling: tokens are emitted as they are accepted
             std::string fin, e2;
+            spec->depth_tally = strata::spec::DraftTally{};   // this request's drafts (the DONE line's drafts_depth / drafts_pos)
             fwd = spec->run(tok, limit, max_ctx, EOS, EOT, [&](int t) { proto("T %d", t); return !in.stop.load(); }, fin, e2, made, &q.s, &rng);
             if (fin == "error") {
                 proto("ERR spec: %s", e2.c_str());
@@ -635,8 +636,9 @@ inline int hy4_serve_main(const ServeOpts& o) {
         const double decode_ms = (now_s() - t1) * 1000.0;
         const uint64_t vc_h = r.vc_hits - vc_h0, vc_l = vc_h + (r.vc_misses - vc_m0);
         // fields 9/10 = hits / lookups, as the Strata engine's DONE line (serve's _parse_done)
-        proto("DONE %d %d %.1f %.1f %s 0 0 %d %llu %llu", made, T0, prompt_ms, decode_ms, finish, start,
-              (unsigned long long)vc_h, (unsigned long long)vc_l);
+        const std::string dtail = spec ? spec->depth_tally.tail() : std::string();   // drafts_depth / drafts_pos (DFly2 rounds)
+        proto("DONE %d %d %.1f %.1f %s 0 0 %d %llu %llu%s", made, T0, prompt_ms, decode_ms, finish, start,
+              (unsigned long long)vc_h, (unsigned long long)vc_l, dtail.c_str());
     }
     if (cc.on && dirty && fwd >= cc.min_tokens) cc.park(r, tok, fwd);
     HCK(hipDeviceSynchronize());

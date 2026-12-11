@@ -10,6 +10,8 @@
 #include <random>
 #include <vector>
 
+#include "strata/spec/draft_tally.hpp"
+
 #include "engine.hpp"
 
 namespace fnx {
@@ -54,6 +56,7 @@ struct GenStats {
     int prompt_tokens = 0, reused = 0, generated = 0;
     double prompt_ms = 0, decode_ms = 0;
     long drafts_accepted = 0, drafts_offered = 0;
+    strata::spec::DraftTally depth;   // the DONE line's drafts_depth / drafts_pos (one record per verify round)
     int rounds = 0, lookup_rounds = 0;
     // where decode's time goes: the verify windows' wall and GPU time (the slowest card) and their launches; the draft
     // layer's calls, wall and GPU; commits. The rest of decode_ms is the session's own host work

@@ -115,6 +115,10 @@ public:
     int64_t bytes() const { return slot_end(live_slots_); }
     int64_t full_bytes() const { return slot_end(slots_); }
     double gib() const { return (double) bytes() / 1073741824.0; }
+    /// The residency table's shape (0 before open): the layers and the routed experts per layer, so
+    /// `layers() * experts_per_layer()` is every expert the cache could hold (`resident()` counts the ones it holds).
+    int64_t layers() const { return n_layers_; }
+    int64_t experts_per_layer() const { return n_expert_; }
 
     /// **#533: HOT VRAM RESIZE, OPT-IN (--vram-elastic).**  With a segment size set before `open`/`open_sized`, the
     /// arena is one reserved address range backed by physical segments of that size (CUDA virtual memory

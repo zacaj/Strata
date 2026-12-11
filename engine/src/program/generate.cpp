@@ -136,6 +136,7 @@
 #include "strata/core/native_head.hpp"
 #include "strata/core/spill_gate.hpp"
 #include "strata/core/pcie_share_rule.hpp"
+#include "strata/spec/draft_tally.hpp"
 #include "strata/core/verify.hpp"
 #include "strata/core/r9700_q4.hpp"
 #include "strata/core/mtp.hpp"
@@ -32321,6 +32322,11 @@ int main(int argc, char** argv) {
             static const bool chain_fixed = ::strata::program::RuntimeConfig::value("STRATA_LOOKUP_CHAIN_FIXED") != nullptr;   // no policy gate
             int64_t draft_offered = 0, draft_accepted = 0;
             linear::Totals linear_gen;
+            // the DONE line's drafts_depth / drafts_pos: per verify round, the drafts it carried and how many were accepted.
+            // Position d is tested in a round that drafted past it and accepted when the round accepted past it (as llama's
+            // timings.draft_pos).  Rounds that drafted nothing, and the lookup-sourced ones, are not counted.
+            strata::spec::DraftTally dtally;   // (include/strata/spec/draft_tally.hpp: the same figures every engine reports)
+            auto tally_depth = [&](int64_t depth, int64_t acc) { dtally.record(depth, acc); };
             // what the session holds once this request is done: the prompt read so far, then every committed token
             std::vector<int32_t> consumed;
             consumed.reserve((size_t) (n + max_new + S));
@@ -32996,6 +33002,7 @@ int main(int argc, char** argv) {
                     for (int i = 0; i <= a; ++i) consumed.push_back(A.tok[i]);
                     draft_offered += A.T - 1;
                     draft_accepted += a;
+                    if (!A.sfx && !A.lk) tally_depth(A.T - 1, a);
                     ++rounds;
                     if (drive.d.fs) drive.d.fs->completed.fetch_add(1, std::memory_order_release);
                     ++dec_windows;
@@ -34989,6 +34996,7 @@ int main(int argc, char** argv) {
                     if (req_mask && mask_stats) mk_take += a + 1;   // 3-4: adopted tokens per mask window
                     if (a >= 0 && a <= 32) ++tr_hist[a];
                     if (a >= 7) { ++tr_b1_d7_hit; tr_b2_tok_acc += (a - 7); }
+                    if (!from_sfx) tally_depth(T - 1, a);
                 if (from_sfx && sfx_on) sfx.observe(std::max(0, T - 1 - sfx_pad), a);
 #if defined(STRATA_HAVE_DFLASH2)
                     if (sam_fast_skip_round) {
@@ -35673,15 +35681,26 @@ int main(int argc, char** argv) {
                     if (req_logprobs >= 0) print_lp_line(pending_logits, pending_token, req_logprobs, req_allowed);
                 }
                 if (yielded_at >= 0) std::printf("YIELDED %d %lld\n", yielded_slot, (long long) yielded_at);
+                // key=value fields appended after the rest (read by key, so an older server skips them): the draft depth as
+                // min:max:rounds:sum, the per-position accepted:tested pairs, and the device expert cache's resident:total
+                // experts (absent without a cache)
+                std::string tail_txt = dtally.tail();
+
+                if (drive.d.cache != nullptr && drive.d.cache->valid()) {
+                    char b[96];
+                    std::snprintf(b, sizeof b, " vram_experts=%lld:%lld", (long long) drive.d.cache->resident(),
+                                  (long long) (drive.d.cache->layers() * drive.d.cache->experts_per_layer()));
+                    tail_txt += b;
+                }
                 std::printf("DONE %lld %lld %.1f %.1f %s %lld %lld %lld %lld %lld %lld %lld %.1f %lld %lld%s chunk=%lld "
-                            "experts_streamed=%lld\n",
+                            "experts_streamed=%lld%s\n",
                             (long long) produced_n,
                             (long long) n, prompt_ms, decode_ms, finish, (long long) draft_accepted, (long long) draft_offered,
                             (long long) resume, (long long) req_hits, (long long) req_look,
                             (long long) (src.ram_reads() - ram0), (long long) (src.file_reads() - files0),
                             (double) (src.file_read_bytes() - file_bytes0) / 1e6, (long long) read_n,
                             (long long) req_offload, chain_txt, (long long) req_chunk,
-                            (long long) (sp.chain_experts_streamed() - streamed0));
+                            (long long) (sp.chain_experts_streamed() - streamed0), tail_txt.c_str());
                 std::fflush(stdout);
             };
             if (!clone_admission) publish_done();

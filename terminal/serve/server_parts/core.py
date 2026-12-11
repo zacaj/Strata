@@ -523,7 +523,37 @@ def request_stats(segments: list[dict]) -> dict:
         elif any(segment.get(key) is not None for segment in segments):
             result[key] = sum(segment.get(key) or 0 for segment in segments)
     result.pop("pass_n", None)         # #7430: an internal mark, not part of the accounting other callers serialise
+    # the drafting figures (DONE's drafts_depth / drafts_pos): min, max, rounds, sum / the pairs added up; the VRAM
+    # residency is a snapshot, so the last segment's (already in result) stands
+    depths = [s["drafts_depth"] for s in segments if s.get("drafts_depth")]
+    if depths:
+        result["drafts_depth"] = [min(d[0] for d in depths), max(d[1] for d in depths),
+                                  sum(d[2] for d in depths), sum(d[3] for d in depths)]
+    else:
+        result.pop("drafts_depth", None)
+    poss = [s["drafts_pos"] for s in segments if s.get("drafts_pos")]
+    if poss:
+        width = max(len(p) for p in poss)
+        result["drafts_pos"] = [[sum(p[i][0] for p in poss if len(p) > i), sum(p[i][1] for p in poss if len(p) > i)]
+                                for i in range(width)]
+    else:
+        result.pop("drafts_pos", None)
     return result
+
+
+def drafting_figures(last: dict) -> dict:
+    """The draft depth, its per-position acceptance and the expert cache's VRAM residency, as the strata_experts figures
+    (absent when the engine did not report them, e.g. no MTP drafts, or no expert cache)."""
+    out = {}
+    dd = last.get("drafts_depth")
+    if dd and dd[2] > 0:
+        out["draft_depth"] = {"min": dd[0], "max": dd[1], "avg": round(dd[3] / dd[2], 3), "rounds": dd[2]}
+    if last.get("drafts_pos"):
+        out["draft_pos"] = [list(p) for p in last["drafts_pos"]]          # [accepted, tested] per draft position
+    vr = last.get("vram_experts")
+    if vr and vr[1] > 0:
+        out["vram_experts"] = {"resident": vr[0], "total": vr[1], "pct": round(100.0 * vr[0] / vr[1], 2)}
+    return out
 
 
 def prefill_leg_stats(earlier: list[dict], last: dict, prompt_tokens: int) -> dict:

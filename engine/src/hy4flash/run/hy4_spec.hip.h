@@ -12,6 +12,7 @@
 #include <functional>
 
 #include "hy4_dfly2.hip.h"
+#include "strata/spec/draft_tally.hpp"   // (before namespace hy4: the strata:: names are the global ones)
 
 namespace hy4 {
 
@@ -46,6 +47,8 @@ public:
     DFly2& d;
     SpecCfg cfg;
     SpecStats S;
+    // this request's verify steps: the depth chosen (T - 1) and the accepted path; the serve resets it per request (DONE line)
+    strata::spec::DraftTally depth_tally;
     int V;
     // cost model
     double tp = 0;      // plain step ms (EMA)
@@ -491,6 +494,7 @@ public:
             S.t_verify += tver_ms;
             S.verified_slots += Kp;
             S.accepted += n;
+            depth_tally.record(T - 1, n);
             ++S.hist[std::min(n, 8)];
             ++S.spec_iters;
             if (cfg.debug) fprintf(stderr, "[spec] a=%d T=%d branched=%d n=%d draft %.1f ms verify %.1f ms conf %.2f %.2f %.2f\n", a, T, (int)is_branched, n, tdraft, tver_ms,

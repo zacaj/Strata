@@ -1598,6 +1598,7 @@ int main(int argc, char** argv) {
                 smp.rng.seed(seed ? seed : std::random_device{}());
                 MtpRt& Rt = *E.mtp;
                 Rt.cycles = Rt.drafted = Rt.accepted = Rt.committed_total = 0;
+                Rt.tally = {};
                 int first = 0;
                 if (!spec_start(E, ids, o.chunk, first, err, &smp, resume)) return false;
                 int shown_last = 0;
@@ -1615,6 +1616,7 @@ int main(int argc, char** argv) {
                 res.drafted = Rt.drafted;
                 res.accepted = Rt.accepted;
                 res.cycles = Rt.cycles;
+                res.tally = Rt.tally;
                 res.tokens_per_verify = Rt.cycles ? double(Rt.committed_total) / Rt.cycles : 0.0;
                 res.fed = E.pos_;
                 return true;

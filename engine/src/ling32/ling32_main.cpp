@@ -1125,6 +1125,7 @@ int cmd_run(const RunOpts& o_in) {
                 res.drafted = ss.drafted;
                 res.accepted = ss.accepted;
                 res.cycles = ss.cycles;
+                res.tally.from_histograms(ss.k_used, ss.pos_hit, 17);
                 res.tokens_per_verify = ss.tokens_per_verify();
                 return true;
             };

@@ -800,9 +800,10 @@ struct Server {
     }
 
     void done_line(const fnx::GenStats& st, fnx::Finish f) {
-        char buf[256];
-        std::snprintf(buf, sizeof buf, "DONE %d %d %.1f %.1f %s %ld %ld %d", st.generated, st.prompt_tokens, st.prompt_ms, st.decode_ms,
-                      fnx::finish_name(f), st.drafts_accepted, st.drafts_offered, st.reused);
+        char buf[1024];   // the drafts_pos tail: up to 16 positions
+        const std::string tail = st.depth.tail();
+        std::snprintf(buf, sizeof buf, "DONE %d %d %.1f %.1f %s %ld %ld %d%s", st.generated, st.prompt_tokens, st.prompt_ms, st.decode_ms,
+                      fnx::finish_name(f), st.drafts_accepted, st.drafts_offered, st.reused, tail.c_str());
         say(buf);
     }
 

@@ -555,6 +555,7 @@ Finish Session::generate(int max_new, const Sampling& s, const std::function<voi
         ++st.rounds;
         st.drafts_offered += (long) drafts.size();
         st.drafts_accepted += used - 1;
+        st.depth.record((long) drafts.size(), used - 1);
         ctx.insert(ctx.end(), o.begin(), o.begin() + used);
         x = o[used - 1];
         if (done) break;

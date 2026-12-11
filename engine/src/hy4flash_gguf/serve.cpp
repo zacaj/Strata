@@ -8,6 +8,7 @@
 #include "strata/hy4flash_gguf/dfly_loop.hpp"
 #include "strata/hy4flash_gguf/mat.hpp"
 #include "strata/hy4flash_gguf/mtp.hpp"
+#include "strata/spec/draft_tally.hpp"
 #include <cuda_runtime.h>
 #include <algorithm>
 #include <stdexcept>
@@ -286,6 +287,7 @@ int serve_loop(const ServeState& s) {
         int produced = 0;
         bool failed = false;
         long drafts_offered = 0, drafts_accepted = 0, windows = 0;
+        strata::spec::DraftTally dtally;   // the DONE line's drafts_depth / drafts_pos (one record per verify round)
         double draft_ms = 0, verify_ms = 0, catchup_ms = 0, device_loop_ms=0;
         static const bool offload_stats=[] {const char* e=std::getenv("STRATA_HY4_FLASH_OFFLOAD_STATS");return e&&std::atoi(e)!=0;}();
         struct Cost {OffloadCounters c;uint64_t rows=0,passes=0;double wall_ms=0;};
@@ -502,6 +504,7 @@ int serve_loop(const ServeState& s) {
             int committed=0;
             bool ended=false;
             bool continued=false;
+            int64_t round_acc=0;   // the CPU verify's accepted drafts this round; -1 once the GPU verdict recorded the round
 #if defined(STRATA_HY4_FLASH_GPU_SAMPLER)
             if(device_accept && verifying) {
                 const auto* dv=gpu_sampler->begin_verify(device_logits,s.vocab,draft,history,base,max_new-produced,stop_tokens);
@@ -518,6 +521,7 @@ int serve_loop(const ServeState& s) {
                 if(committed)forward_commit_mirror(*s.fo->dense,*s.cache,verdict);
                 for(int j=0;j<committed;++j){std::printf("T %d\n",verdict.tokens[j]);history.push_back(verdict.tokens[j]);}
                 std::fflush(stdout);produced+=committed;drafts_accepted+=verdict.accepted;
+                if(verifying){dtally.record((int64_t)draft.size(),verdict.accepted);round_acc=-1;}
                 if(control())finish="cancel";
             } else
 #endif
@@ -541,12 +545,13 @@ int serve_loop(const ServeState& s) {
             // Emit the token before reporting that its stop condition ended the turn.
             for (std::int32_t t : stop_tokens) ended = ended || (std::int64_t) t == id;
             const bool matched=verifying && j<draft.size() && id==draft[j];
-            if(matched)++drafts_accepted;
+            if(matched){++drafts_accepted;++round_acc;}
             if (ended) { finish = "stop"; break; }
             if(control()){finish="cancel";break;}
             if(!matched)break;
             }
             }
+            if(verifying && round_acc>=0) dtally.record((int64_t)draft.size(),round_acc);   // the CPU verify's round
             if(verifying) {
                 s.cache->len=base+committed;
                 if(!continued){request_mtp->rewind(base);
@@ -564,8 +569,8 @@ int serve_loop(const ServeState& s) {
         const double total_ms = ms_since(t_prompt);
         // The common server reads accepted/offered/reused from the same DONE
         // fields for every model. Speculative tokens are emitted only after verification.
-        std::printf("DONE %d %d %.1f %.1f %s %ld %ld %zu\n", produced, (int) ids.size(), prompt_ms,
-                    total_ms - prompt_ms, finish, drafts_accepted, drafts_offered, reuse);
+        std::printf("DONE %d %d %.1f %.1f %s %ld %ld %zu%s\n", produced, (int) ids.size(), prompt_ms,
+                    total_ms - prompt_ms, finish, drafts_accepted, drafts_offered, reuse, dtally.tail().c_str());
         if(request_mtp)std::fprintf(stderr,"HY4_FLASH_MTP_STATS windows=%ld accepted=%ld offered=%ld draft_ms=%.3f verify_ms=%.3f catchup_ms=%.3f\n",
             windows,drafts_accepted,drafts_offered,draft_ms,verify_ms,catchup_ms);
         if (s.dfly != nullptr && !picture)

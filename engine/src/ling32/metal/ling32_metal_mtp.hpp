@@ -5,6 +5,7 @@
 #pragma once
 
 #include "strata/artifact/strata_reader.hpp"
+#include "strata/spec/draft_tally.hpp"
 
 #include <random>
 #include <thread>
@@ -111,6 +112,7 @@ static bool load_mtp(mtl::Context& cx, const Cfg& c, const std::string& path, Mt
 
 struct MtpRt {
     MtpModel M;
+    strata::spec::DraftTally tally;  // this request's drafts per cycle and their acceptance (the DONE line)
     int K = 3;                     // drafts of the current cycle
     int Kmax = 3;                  // snapshot / buffer size; adaptive: K is chosen per cycle in 1..Kmax
     bool adaptive = false;
@@ -379,6 +381,7 @@ static bool spec_cycle(Engine& E, std::vector<int>& out, std::string& err, SpecS
     for (int j = 0; j < K && j <= a; ++j) R.alpha[j] = 0.92f * R.alpha[j] + 0.08f * (j < a ? 1.0f : 0.0f);   // the slots this cycle reached
     R.drafted += K;
     R.accepted += a;
+    R.tally.record(K, a);
     R.committed_total += a + 1;
     R.upd_cnt = a + 1;
     R.upd_tokens = out;

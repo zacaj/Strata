@@ -182,6 +182,7 @@ from serve.server_parts.core import (  # noqa: F401  (moved unchanged, file spli
     markup_names,
     prefill_leg_stats,
     prompt_tokens_seen,
+    drafting_figures,
     request_stats,
     request_timings,
     slot_filename_problem,
@@ -1589,6 +1590,16 @@ class StrataEngine:
             if eq and key in ("chunk", "experts_streamed"):
                 try:
                     self.last[key] = int(value)
+                except ValueError:
+                    pass
+        for tok in f[1:]:                                 # the drafting and VRAM figures, appended to every engine's DONE (any
+            key, eq, value = tok.partition("=")           # length: hy4 and ling32 lines are short); see draft_tally.hpp
+            if eq and key in ("drafts_depth", "drafts_pos", "vram_experts"):
+                try:
+                    if key == "drafts_pos":
+                        self.last[key] = [[int(x) for x in pair.split(":")] for pair in value.split(",") if pair]
+                    else:
+                        self.last[key] = [int(x) for x in value.split(":")]
                 except ValueError:
                     pass
 
@@ -8224,8 +8235,10 @@ class Service:
                                 "hits": last.get("hits"), "lookups": last.get("lookups"),
                                 "offloaded": last.get("offloaded"), "ram_blobs": last.get("ram_blobs"),
                                 "file_blobs": last.get("file_blobs"), "file_mb": last.get("file_mb"),
-                                "experts_streamed": last.get("experts_streamed")}.items() if v is not None} or None \
-                                if last.get("lookups") else None
+                                "experts_streamed": last.get("experts_streamed")}.items() if v is not None} \
+                                if last.get("lookups") else {}
+                            # the draft depth (min/max/avg), its per-position acceptance and the VRAM residency ride here too
+                            experts = {**experts, **drafting_figures(last)} or None
                             seen = 0 if admission_rejected else prompt_tokens_seen(len(ids), last)   # #471: < len(ids) when cancelled mid-read; #3040
                             if (inkling_images or (hy4_images and (getattr(self, "ling32", False) or getattr(self, "nemochonk", False) or getattr(self, "muse", False)))) and not admission_rejected and finish != "cancel":
                                 # Inkling's and Ling-3.2-Air's pictures are ONE placeholder id each in `ids`; the engine expands them to the picture's tokens and its DONE line
@@ -9869,6 +9882,11 @@ def make_handler(svc: Service):
                      "is_sleeping": not svc.loaded()}
             if getattr(svc.engine, "model_path", None):
                 props["model_path"] = svc.engine.model_path
+            # the settings the bench records (a remote server has no argv): the drafter, its length and the KV cache types
+            # (the launch args, as strata_effective has them) and the default temperature
+            es = getattr(svc, "engine_settings", None) or {}
+            props["launch"] = {"spec": es.get("drafting"), "draft_max": es.get("draft_max"), "kv_k": es.get("kv_k"),
+                               "kv_v": es.get("kv_v"), "temp": params.get("temperature")}
             version = getattr(svc.engine, "info", {}).get("version")
             if version:
                 props["build_info"] = "Strata " + str(version)
