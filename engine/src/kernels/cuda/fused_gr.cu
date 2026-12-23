@@ -2580,8 +2580,10 @@ __device__ __forceinline__ int q8_dot4_i8(int a, int b) {
 }
 #endif
 
+#if defined(__HIPCC__)   // Clang vector types, used only by the HIP WMMA arm below
 typedef int v4i_wm __attribute__((ext_vector_type(4)));
 typedef int v8i_wm __attribute__((ext_vector_type(8)));
+#endif
 template <int T, int G = 1, bool I8 = false, bool WM = false>
 __global__ void __launch_bounds__(Q32_THREADS) gr_up_q8_q32_kernel(GrMulti m, const float* __restrict__ part,
                                                            const float* __restrict__ ssg) {
