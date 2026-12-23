@@ -16,6 +16,7 @@
 #include <iostream>
 #include "hy4_metal_slots.h"
 #include "hy4_metal_spill.h"
+#include "strata/serve_used.hpp"
 
 #ifndef HY4_METAL_IMAGES
 #define HY4_METAL_IMAGES 1  // the Metal ViT (hy4_metal_vision.h, hy4_vision.metal) is linked into this build
@@ -39,7 +40,7 @@ struct ServeOpts {
 
 static void proto(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 static void proto(const char* fmt, ...) {
-    char buf[512];
+    char buf[2048];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(buf, sizeof buf, fmt, ap);
@@ -301,6 +302,7 @@ static int hy4_serve_main(Model& g, mtl::Context& cx, const ServeOpts& o, const 
     }
     proto("INFO engine=hy4-metal-serve-0 arch=hy4flash backend=metal model=%s layers=%d vocab=%d chunk=%d session_reuse=%d drafter=%s images=%d ring_slack=%d slots=%d slot_mib=%.0f spill=%d persist=%d", base.c_str(), r.c.n_layers, V, r.Tc,
           o.session_reuse ? 1 : 0, use_spec ? "dfly2" : "none", images_ok ? 1 : 0, r.ring_slack, eff_slots, set_bytes / 1048576.0, sp.on ? 1 : 0, sp.on && sp.persist ? 1 : 0);
+    proto("INFO use_drafter=%s use_draft_max=%d", use_spec ? "dfly2" : "off", use_spec ? spec->cfg.K : 0);
     proto("READY %d stop", max_ctx);
 
     int hw = 0;
@@ -464,7 +466,8 @@ static int hy4_serve_main(Model& g, mtl::Context& cx, const ServeOpts& o, const 
         tok.assign(q.ids.begin(), q.ids.end());
         fwd = 0;
         if (start > 0) proto("RESUME %d", start);
-        std::mt19937_64 rng(q.s.seed ? q.s.seed : std::random_device{}());
+        if (!q.s.seed) q.s.seed = std::random_device{}();   // the drawn seed, so used= can say it
+        std::mt19937_64 rng(q.s.seed);
         const double t0 = t_req;  // the prompt time of a picture request includes the picture encoding
         int done = start;
         bool cancelled = false, failed = false;
@@ -498,7 +501,7 @@ static int hy4_serve_main(Model& g, mtl::Context& cx, const ServeOpts& o, const 
         const char* finish = "length";
         const double t1 = now_s();
         if (cancelled) {
-            proto("DONE 0 %d %.1f 0.0 cancel", T0, prompt_ms);
+            proto("DONE 0 %d %.1f 0.0 cancel%s", T0, prompt_ms, strata::used_tail(q.s, "off", 0).c_str());
             fwd = 0;
             continue;
         }
@@ -565,7 +568,8 @@ static int hy4_serve_main(Model& g, mtl::Context& cx, const ServeOpts& o, const 
         hw = std::max(hw, std::max(fwd, (int) tok.size()));
         r.vis = nullptr;
         const double decode_ms = (now_s() - t1) * 1000.0;
-        proto("DONE %d %d %.1f %.1f %s %ld %ld %d", made, T0, prompt_ms, decode_ms, finish, acc0, off0, start);
+        proto("DONE %d %d %.1f %.1f %s %ld %ld %d%s", made, T0, prompt_ms, decode_ms, finish, acc0, off0, start,
+              strata::used_tail(q.s, spec_path ? "dfly2" : "off", spec_path ? spec->cfg.K : 0).c_str());
     }
     // QUIT / EOF: with --conversation-spill-persist every resident conversation worth keeping that is not on the SSD yet is written now
     if (sp.on && sp.persist) {

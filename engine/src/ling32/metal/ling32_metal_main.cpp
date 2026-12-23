@@ -1587,6 +1587,7 @@ int main(int argc, char** argv) {
         sc.model_base = std::filesystem::path(o.model).filename().string();
         sc.vision = vrun.get();
         sc.vopts = o.vis;
+        sc.spec_k = o.spec_k;
         if (E.mtp) {
             sc.spec_run = [&E, &o](const std::vector<int>& ids, int limit, float temp, float top_p, int top_k, uint64_t seed, int resume, const std::function<bool(int)>& emit,
                                    l32m_serve::ServeSpecResult& res, std::string& err) -> bool {

@@ -24,6 +24,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "strata/serve_used.hpp"
 #include "strata/spec/draft_tally.hpp"
 #include "ink_backend.h"
 #include "ink_batch.h"
@@ -663,6 +664,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
           (mf.m.dspark.present || backend.dspark_ready()) ? "dspark" : "none",
           use_dspark ? "dspark" : "off",
           images_ok ? 1 : 0, c.image_token_id, kMaxParallelSlots, images_ok ? (vision_gpu ? "gpu" : "cpu") : "off", static_cast<int>(std::max<int64_t>(0, slot_cache_eff) / 1048576));
+    proto("INFO use_drafter=%s use_kv_k=%s use_kv_v=%s", use_dspark ? "dflash2" : "off", kv_str, kv_str);
     proto("READY %d stop hold holdb", eff_max_ctx);
 
     std::vector<ActiveReq> reqs(P);
@@ -782,28 +784,31 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         return tok == c.eos_token_id || tok == c.eot_token_id;
     };
 
+    // the DONE / BDONE line's used= token (serve_used.hpp): the request's sampler, and the drafter when it drafted for it
+    auto used = [](const ActiveReq& rq) { return strata::used_tail(rq.s, rq.drafts_offered > 0 ? "dflash2" : "off", 0); };
+
     auto finish_req = [&](ActiveReq& rq, const char* reason) {
         const double dec_ms = (rq.decode_t0 > 0.0) ? (now_s() - rq.decode_t0) * 1000.0 : 0.0;
         if (rq.is_solo) {
             // Emit full 9-field DONE line so server.py _parse_done() records drafts_accepted, drafts_offered, reused (#6633, #6627)!
-            proto("DONE %d %d %.1f %.1f %s %d %d %d%s",
+            proto("DONE %d %d %.1f %.1f %s %d %d %d%s%s",
                   rq.generated, rq.prompt_len, rq.prompt_ms, dec_ms, reason,
-                  rq.drafts_accepted, rq.drafts_offered, rq.reused_tokens, rq.dtally.tail().c_str());
+                  rq.drafts_accepted, rq.drafts_offered, rq.reused_tokens, rq.dtally.tail().c_str(), used(rq).c_str());
         } else if (rq.is_ext_gen) {
-            proto("DONE %s %d %d %.1f %.1f %s %d %d %d%s",
+            proto("DONE %s %d %d %.1f %.1f %s %d %d %d%s%s",
                   rq.req_id.c_str(), rq.generated, rq.prompt_len, rq.prompt_ms, dec_ms, reason,
-                  rq.drafts_accepted, rq.drafts_offered, rq.reused_tokens, rq.dtally.tail().c_str());
+                  rq.drafts_accepted, rq.drafts_offered, rq.reused_tokens, rq.dtally.tail().c_str(), used(rq).c_str());
             req_id_to_slot.erase(rq.req_id);
         } else {
             if (!rq.admitted) {
-                proto("DONE %d %d %.1f 0.0 %s %d %d %d%s",
+                proto("DONE %d %d %.1f 0.0 %s %d %d %d%s%s",
                       rq.generated, rq.prompt_len, rq.prompt_ms, reason,
-                      rq.drafts_accepted, rq.drafts_offered, rq.reused_tokens, rq.dtally.tail().c_str());
+                      rq.drafts_accepted, rq.drafts_offered, rq.reused_tokens, rq.dtally.tail().c_str(), used(rq).c_str());
                 proto("BADM %d 0", rq.slot);
             } else {
                 char dstr[64] = "";
                 if (rq.drafts_offered > 0) snprintf(dstr, sizeof(dstr), " drafts=%d:%d", rq.drafts_offered, rq.drafts_accepted);
-                proto("BDONE %d %d %s %.1f read=%.1f%s", rq.slot, rq.generated, reason, dec_ms, rq.prompt_ms, dstr);
+                proto("BDONE %d %d %s %.1f read=%.1f%s%s", rq.slot, rq.generated, reason, dec_ms, rq.prompt_ms, dstr, used(rq).c_str());
             }
         }
         rq.active = false;
@@ -1138,7 +1143,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
             } else if (pg.cmd == "BGEN" && pg.slot_read && pg.max_new > 0) {
                 // Zero-HoL admission: immediately release server.py control lines so concurrent
                 // HTTP requests 1..64 all prefill and decode together in the coalesced StepBatch!
-                proto("DONE 0 %d 0.0 0.0 admit 0 0 %d", reqs[pg.slot].prompt_len, reqs[pg.slot].reused_tokens);
+                proto("DONE 0 %d 0.0 0.0 admit 0 0 %d%s", reqs[pg.slot].prompt_len, reqs[pg.slot].reused_tokens, used(reqs[pg.slot]).c_str());
                 proto("BADM %d 1", pg.slot);
                 reqs[pg.slot].admitted = true;
             }
@@ -1711,12 +1716,12 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                     const bool cont = !(stop || hit_len || hit_hold || hit_loop);
                     if (!rq.slot_read) proto("T %d", tok);
                     const char* fin = stop ? "stop" : hit_hold ? "hold" : hit_len ? "length" : hit_loop ? "stop" : "admit";
-                    proto("DONE %d %d %.1f 0.0 %s 0 0 %d", rq.slot_read ? 0 : 1, rq.prompt_len, rq.prompt_ms, fin, rq.reused_tokens);
+                    proto("DONE %d %d %.1f 0.0 %s 0 0 %d%s", rq.slot_read ? 0 : 1, rq.prompt_len, rq.prompt_ms, fin, rq.reused_tokens, used(rq).c_str());
                     proto("BADM %d %d", rq.slot, cont ? 1 : 0);
                     if (rq.slot_read) proto("BT %d %d", rq.slot, tok);
                     rq.admitted = true;
                     if (!cont) {
-                        if (rq.slot_read) proto("BDONE %d %d %s 0.0 read=%.1f", rq.slot, rq.generated, fin, rq.prompt_ms);
+                        if (rq.slot_read) proto("BDONE %d %d %s 0.0 read=%.1f%s", rq.slot, rq.generated, fin, rq.prompt_ms, used(rq).c_str());
                         rq.active = false;
                     }
                 } else {

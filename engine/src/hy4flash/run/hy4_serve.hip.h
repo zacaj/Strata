@@ -37,6 +37,7 @@
 #include "hy4_graph.hip.h"
 #include "hy4_spec.hip.h"
 #include "hy4_convcache.h"
+#include "strata/serve_used.hpp"
 
 namespace hy4 {
 
@@ -71,7 +72,7 @@ struct ServeOpts {
 inline void proto(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 #endif
 inline void proto(const char* fmt, ...) {
-    char buf[512];
+    char buf[2048];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(buf, sizeof buf, fmt, ap);
@@ -397,6 +398,8 @@ inline int hy4_serve_main(const ServeOpts& o) {
               vr_tot >> 20, vr_base >> 20, weights >> 20, r.kv_vram_bytes() >> 20, vr_drafter >> 20, pool_now >> 20, act >> 20,
               (unsigned long long)(g.n_vram_experts + g.vcache_nslots), pool_now >> 20);
     }
+    proto("INFO use_drafter=%s use_draft_max=%d use_kv_k=%s use_kv_v=%s", use_spec ? "dfly2" : "off", use_spec ? spec->cfg.K : 0,
+          r.kv_q8 ? "q8" : "f16", r.kv_q8 ? "q8" : "f16");
     proto("READY %d stop", max_ctx);
 
     LineInput in;
@@ -465,7 +468,7 @@ inline int hy4_serve_main(const ServeOpts& o) {
             if (!venc.load(o.vision, ierr) || !vctx.setup(venc, r.st, q.ids, recs, r.Tc, ierr)) {
                 venc.unload();
                 if (in.stop.load()) {
-                    proto("DONE 0 %d %.1f 0.0 cancel", T0, (now_s() - t_req) * 1000.0);
+                    proto("DONE 0 %d %.1f 0.0 cancel%s", T0, (now_s() - t_req) * 1000.0, strata::used_tail(q.s, "off", 0).c_str());
                     continue;
                 }
                 proto("ERR image: %s", ierr.c_str());
@@ -523,7 +526,8 @@ inline int hy4_serve_main(const ServeOpts& o) {
         tok.assign(q.ids.begin(), q.ids.end());
         fwd = 0;
         if (start > 0) proto("RESUME %d", start);
-        std::mt19937_64 rng(q.s.seed ? q.s.seed : std::random_device{}());
+        if (!q.s.seed) q.s.seed = std::random_device{}();   // the drawn seed, so used= can say it
+        std::mt19937_64 rng(q.s.seed);
         const double t0 = has_images ? t_req : now_s();  // the prompt time of a picture request includes the picture encoding
         int done = start;
         bool cancelled = false, failed = false;
@@ -564,7 +568,7 @@ inline int hy4_serve_main(const ServeOpts& o) {
         // decode-only VRAM expert hit counters (adaptive vcache; both stay 0 without it -> serve shows no hit rate)
         const uint64_t vc_h0 = r.vc_hits, vc_m0 = r.vc_misses;
         if (cancelled) {
-            proto("DONE 0 %d %.1f 0.0 cancel", T0, prompt_ms);
+            proto("DONE 0 %d %.1f 0.0 cancel%s", T0, prompt_ms, strata::used_tail(q.s, "off", 0).c_str());
             fwd = 0;
             continue;
         }
@@ -637,8 +641,9 @@ inline int hy4_serve_main(const ServeOpts& o) {
         const uint64_t vc_h = r.vc_hits - vc_h0, vc_l = vc_h + (r.vc_misses - vc_m0);
         // fields 9/10 = hits / lookups, as the Strata engine's DONE line (serve's _parse_done)
         const std::string dtail = spec ? spec->depth_tally.tail() : std::string();   // drafts_depth / drafts_pos (DFly2 rounds)
-        proto("DONE %d %d %.1f %.1f %s 0 0 %d %llu %llu%s", made, T0, prompt_ms, decode_ms, finish, start,
-              (unsigned long long)vc_h, (unsigned long long)vc_l, dtail.c_str());
+        proto("DONE %d %d %.1f %.1f %s 0 0 %d %llu %llu%s%s", made, T0, prompt_ms, decode_ms, finish, start,
+              (unsigned long long)vc_h, (unsigned long long)vc_l, dtail.c_str(),
+              strata::used_tail(q.s, spec_path ? "dfly2" : "off", spec_path ? spec->cfg.K : 0).c_str());
     }
     if (cc.on && dirty && fwd >= cc.min_tokens) cc.park(r, tok, fwd);
     HCK(hipDeviceSynchronize());

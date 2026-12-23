@@ -152,7 +152,7 @@ for name, ids in (("short prompt", P1), ("150-token prompt (3 chunks)", P_LONG))
     ref = batch_tokens(ids, NEW)
     check(r["tokens"] == ref and len(ref) == NEW, f"greedy tokens of GEN equal the batch mode ({name}, {NEW} tokens)")
     d = r["done"]
-    check(d is not None and d[0] == "DONE" and int(d[1]) == NEW and int(d[2]) == len(ids) and d[5] == "length" and len(d) == 11, f"DONE <made> <prompt> <ms> <ms> length + 5 more fields: {' '.join(d or [])[:90]}")
+    check(d is not None and d[0] == "DONE" and int(d[1]) == NEW and int(d[2]) == len(ids) and d[5] == "length" and len(d) == 12 and d[11].startswith("used="), f"DONE <made> <prompt> <ms> <ms> length + 5 more fields + used=: {' '.join(d or [])[:90]}")
     st = r["stat"]
     check(st is not None and all(k in st for k in ("prefetch_hit", "h2d_mb_per_tok", "ssd_mb_per_tok", "decode_tps", "prefill_tps")) and r["lines"].index([x for x in r["lines"] if x.startswith("STAT")][0]) == len(r["lines"]) - 2,
           "STAT with prefetch_hit / h2d / ssd / decode_tps / prefill_tps right before DONE")

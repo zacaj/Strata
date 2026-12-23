@@ -1064,6 +1064,7 @@ int cmd_run(const RunOpts& o_in) {
         sc.eos[1] = f.cfg().pad_id;
         sc.vram_ranks = f.cfg().n_exp;   // Mode A: every routed expert is on the card
         sc.spec_mtp = o.spec_mtp;
+        { std::string lbl; sc.spec_k = spec_params("", lbl).block - 1; }
         sc.model_base = o.model;
         const size_t sl = sc.model_base.find_last_of("/\\");
         if (sl != std::string::npos) sc.model_base = sc.model_base.substr(sl + 1);

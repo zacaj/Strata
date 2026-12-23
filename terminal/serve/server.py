@@ -161,7 +161,7 @@ def kqp_metal_coalesce(env: dict, *, platform_name: str | None = None) -> bool:
 
 
 from serve.server_parts.core import (  # noqa: F401  (moved unchanged, file split)
-    EFFECTIVE_SAMPLING_KEYS, _positive_int, engine_params, engine_settings,
+    EFFECTIVE_SAMPLING_KEYS, _positive_int, engine_params, engine_settings, used_values,
     Detokenizer,
     NO_LINE,
     OPENAI_MAX_STOP,
@@ -1570,7 +1570,9 @@ class StrataEngine:
         self.info = {**info, **self.info}
 
     def _parse_done(self, line):
-        f = line.split()
+        words = line.split()
+        # the positional fields end at the first key=value one (every engine appends those, so a short line grows)
+        f = words[:next((i for i, w in enumerate(words) if "=" in w), len(words))]
         self.last = {"generated": int(f[1]), "prompt_tokens": int(f[2]), "prompt_ms": float(f[3]),
                      "decode_ms": float(f[4]), "finish": "cancel" if f[5] == "stopped" else f[5]}     # (strata-nemochonk says `stopped` for a STOP)
         if len(f) >= 9:                                   # the conversation cache's fields (engine 0.1.3+)
@@ -1585,14 +1587,14 @@ class StrataEngine:
             self.last.update(offloaded=int(f[15]))
         if getattr(self, "nemochonk_engine", False) and len(f) >= 13:     # strata-nemochonk (nc/fastmtp): `... reused hits lookups pred_drafted pred_accepted`
             self.last.update(pred_drafted=int(f[11]), pred_accepted=int(f[12]))
-        for tok in f[16:]:                                # key=value fields after the positional ones (the prompt's
+        for tok in words[1:]:                              # key=value fields after the positional ones (the prompt's
             key, eq, value = tok.partition("=")           # first chunk and its streamed expert blobs)
             if eq and key in ("chunk", "experts_streamed"):
                 try:
                     self.last[key] = int(value)
                 except ValueError:
                     pass
-        for tok in f[1:]:                                 # the drafting and VRAM figures, appended to every engine's DONE (any
+        for tok in words[1:]:                              # the drafting and VRAM figures, appended to every engine's DONE (any
             key, eq, value = tok.partition("=")           # length: hy4 and ling32 lines are short); see draft_tally.hpp
             if eq and key in ("drafts_depth", "drafts_pos", "vram_experts"):
                 try:
@@ -1602,6 +1604,8 @@ class StrataEngine:
                         self.last[key] = [int(x) for x in value.split(":")]
                 except ValueError:
                     pass
+            if eq and key == "used":                      # what this generation actually ran with (serve_used.hpp)
+                self.last["used"] = used_values(value)
 
     @contextlib.contextmanager
     def _exclusive_control(self):
@@ -2088,7 +2092,9 @@ class StrataEngine:
                          "generated": int(f[2]) if f[2].isdigit() else None}
             for tok in f[5:]:                                # read=<ms>: the turn's read in the slot itself (slot_read)
                 key, eq, value = tok.partition("=")
-                if eq and key == "read":
+                if eq and key == "used":                     # the slot's own: replaces the admission DONE's
+                    self.last["used"] = used_values(value)
+                elif eq and key == "read":
                     try:
                         self.last["prompt_ms"] = (self.last.get("prompt_ms") or 0.0) + float(value)
                     except ValueError:
@@ -5249,7 +5255,6 @@ class Service:
         self.codex_compaction_cache = False           # #924 (opt-in): a Codex compaction is rendered with its conversation's tools
         self.codex_thread_titles = False              # #923 (opt-in): answer Codex's thread-title turns without the engine
         self.sampling_defaults = dict(sampling_defaults or {})   # the run config's `sampling` block
-        self.engine_settings = {}                     # drafting / draft_max / kv_k / kv_v of the engine's launch args (set at start-up)
         self.model_arch = None                        # the config's family ("qwen4exp", "qwen35moe"): None = no model-card defaults
         self.shared = {}                              # the web app's Chat settings for every client (POST /settings)
         self.shared_path = None                       # where they are kept between starts (next to the config)
@@ -8424,14 +8429,17 @@ class Service:
             "reasoning_tokens": thinking_n, "answer_tokens": n - thinking_n,
             "prompt_tokens": prepared.get("prompt_tokens"), "context": prepared.get("context"),
             "answer_room": self.answer_room, "fit_max_tokens": self.fit_max_tokens})
-        done["effective"].update(self.engine_settings)      # drafting, draft_max, kv_k, kv_v: how the engine was started
+        used = (segments[-1].get("used") if segments else None) or {}
+        done["effective"].update(engine_settings(getattr(self.engine, "info", None) or {}, used))   # the engine's own word
         if budget_notes:
             done["effective"]["notes"] = budget_notes
         if (sampling or {}).get("strata_defaulted"):
             done["effective"]["defaulted"] = sampling["strata_defaulted"]
-        if has_wire:                  # and what the engine got from it, defaults for the missing keys included
-            wire = engine_params(self.engine.sampling_keys(sampling or {}))
-            wire["seed_from"] = "server" if server_seed else "request" if wire["seed"] else "engine clock"
+        wire = engine_params(used)    # and what the engine says it sampled with; no `engine` block when it does not say
+        if wire:
+            if "seed" in wire:
+                wire["seed_from"] = "server" if server_seed else \
+                    "request" if _positive_int((sampling or {}).get("seed")) else "engine clock"
             done["effective"]["engine"] = wire
         if recovery_count:
             done["effective"]["sampling_before_recovery"] = {
@@ -9883,8 +9891,8 @@ def make_handler(svc: Service):
             if getattr(svc.engine, "model_path", None):
                 props["model_path"] = svc.engine.model_path
             # the settings the bench records (a remote server has no argv): the drafter, its length and the KV cache types
-            # (the launch args, as strata_effective has them) and the default temperature
-            es = getattr(svc, "engine_settings", None) or {}
+            # (the engine's own start-up report, as strata_effective has them) and the default temperature
+            es = engine_settings(getattr(svc.engine, "info", None) or {})
             props["launch"] = {"spec": es.get("drafting"), "draft_max": es.get("draft_max"), "kv_k": es.get("kv_k"),
                                "kv_v": es.get("kv_v"), "temp": params.get("temperature")}
             version = getattr(svc.engine, "info", {}).get("version")
@@ -11761,7 +11769,6 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                   sampling_defaults=sampling_defaults,
                   fit_max_tokens=a.fit_max_tokens or (not a.no_fit_max_tokens and cfg.get("fit_max_tokens") is not False))
     svc.launch_attestation = launch_attestation
-    svc.engine_settings = engine_settings((getattr(engine, "spawn", None) or (None, []))[1])
     if cfg.get("arch") == "hy4-flash" and "--vision-shard" in cfg.get("args", []) and a.engine == "strata":
         svc.vision = Hy4FlashPictures(tmp_dir=Path(cfg["log"]).parent / "hy4-flash-pictures" if cfg.get("log") else None)
     svc.offline = a.offline

@@ -4954,16 +4954,24 @@ class UsageAndStatus(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(raw)["strata_effective"]["max_tokens"], 20)
 
-    def test_engine_params_fill_the_engines_defaults(self):
-        from serve.server import StrataEngine, engine_params
-        p = engine_params(StrataEngine.sampling_keys({"temperature": 0.7, "top_k": 0, "seed": 5,
-                                                      "repetition_penalty": 1.1}))
-        self.assertFalse(p["greedy"])
-        self.assertEqual((p["temperature"], p["top_k"], p["seed"], p["penalty_last_n"], p["penalty_repeat"]),
-                         (0.7, 64, 5, 64, 1.1))          # top_k 0 is sent as 64; a penalty brings its 64 window
-        g = engine_params(StrataEngine.sampling_keys({"temperature": 0, "top_p": 0.5}))
-        self.assertTrue(g["greedy"])
-        self.assertEqual((g["temperature"], g["top_p"], g["top_k"], g["seed"]), (0.0, 0.5, 20, None))
+    def test_engine_settings_say_only_what_the_engine_said(self):
+        from serve.server import engine_params, engine_settings, used_values
+        self.assertEqual(engine_settings({}), {})                       # nothing reported: nothing claimed
+        info = {"use_drafter": "dfly2", "use_draft_max": 7, "use_kv_k": "q8", "use_kv_v": "q8"}
+        self.assertEqual(engine_settings(info), {"drafting": "dfly2", "draft_max": "7", "kv_k": "q8", "kv_v": "q8"})
+        used = used_values("temperature:0.8,top_k:64,seed:5,draft:off")
+        self.assertEqual(engine_settings(info, used), {"drafting": "off", "kv_k": "q8", "kv_v": "q8"})   # the request's own
+        self.assertEqual(engine_params(used), {"temperature": 0.8, "top_k": 64, "seed": 5, "greedy": False})
+        self.assertEqual(engine_params({}), {})
+
+    def test_done_keyed_fields_are_not_read_as_positional_ones(self):
+        from serve.server import StrataEngine
+        e = StrataEngine.__new__(StrataEngine)
+        # hy4's DONE: 11 positional fields, then the keyed ones - 14 words, as many as the expert tiers' positional line
+        e._parse_done("DONE 600 16313 17543.6 27790.4 length 0 0 0 5 9 drafts_depth=1:7:3:12 drafts_pos=2:3 used=draft:dfly2,top_k:64")
+        self.assertEqual((e.last["hits"], e.last["lookups"], e.last["drafts_depth"]), (5, 9, [1, 7, 3, 12]))
+        self.assertEqual(e.last["used"], {"draft": "dfly2", "top_k": "64"})
+        self.assertNotIn("ram_blobs", e.last)
 
     def test_v1_status(self):
         self.chat("/v1/chat/completions")

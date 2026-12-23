@@ -94,7 +94,7 @@ def main():
     done = ls[-1].split()
     check(img == ["IMG 1 196"], "IMG line: %s" % img)
     check(bool(pp) and pp[-1].split()[1:3] == ["203", "203"], "PP counts the expanded prompt (203 = 7 - 1 + 196 + 1): %s" % (pp[-1] if pp else None))
-    check(done[0] == "DONE" and done[2] == "203" and done[-3] == "0" and not any(l.startswith("RESUME") for l in ls), "DONE prompt_tokens 203, reused 0, no RESUME: %s" % " ".join(done))
+    check(done[0] == "DONE" and done[2] == "203" and done[-4] == "0" and not any(l.startswith("RESUME") for l in ls), "DONE prompt_tokens 203, reused 0, no RESUME: %s" % " ".join(done))
     check(len(t1) == 8, "picture request generated 8 tokens")
     # the same picture request again: nothing reused, same tokens
     ls, t2 = gen(req)

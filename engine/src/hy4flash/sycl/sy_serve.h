@@ -22,6 +22,7 @@
 #include <unordered_map>
 
 #include "sy_spec.h"
+#include "strata/serve_used.hpp"
 
 namespace hy4s {
 
@@ -51,7 +52,7 @@ struct ServeOpts {
 inline void proto(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 #endif
 inline void proto(const char* fmt, ...) {
-    char buf[512];
+    char buf[2048];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(buf, sizeof buf, fmt, ap);
@@ -329,7 +330,8 @@ inline int hy4s_serve_main(const ServeOpts& o) {
         size_t sl = base.find_last_of("/\\");
         if (sl != std::string::npos) base = base.substr(sl + 1);
         proto("INFO engine=hy4-serve-sycl-0 arch=hy4flash backend=sycl model=%s layers=%d vocab=%d chunk=%d session_reuse=%d drafter=%s draft_window=%d images=%d", base.c_str(), r.c.n_layers, V,
-              r.Tc, o.session_reuse ? 1 : 0, use_spec ? "dfly2" : "off", use_spec ? o.spec.K : 0, images_ok ? 1 : 0);
+              r.Tc, o.session_reuse ? 1 : 0, use_spec ? "dfly2" : "off", use_spec ? spec->cfg.K : 0, images_ok ? 1 : 0);
+        proto("INFO use_drafter=%s use_draft_max=%d", use_spec ? "dfly2" : "off", use_spec ? spec->cfg.K : 0);
         proto("READY %d stop", max_ctx);
 
         LineInput in;
@@ -396,7 +398,7 @@ inline int hy4s_serve_main(const ServeOpts& o) {
                 venc.cancel = &in.stop;
                 if (!venc.load(o.vision, ierr) || !vctx.setup(venc, q.ids, recs, r.Tc, ierr)) {
                     if (in.stop.load()) {
-                        proto("DONE 0 %d %.1f 0.0 cancel", T0, (now_s() - t_req) * 1000.0);
+                        proto("DONE 0 %d %.1f 0.0 cancel%s", T0, (now_s() - t_req) * 1000.0, strata::used_tail(q.s, "off", 0).c_str());
                         continue;
                     }
                     proto("ERR image: %s", ierr.c_str());
@@ -421,7 +423,8 @@ inline int hy4s_serve_main(const ServeOpts& o) {
             tok.assign(q.ids.begin(), q.ids.end());
             fwd = 0;
             if (start > 0) proto("RESUME %d", start);
-            std::mt19937_64 rng(q.s.seed ? q.s.seed : std::random_device{}());
+            if (!q.s.seed) q.s.seed = std::random_device{}();   // the drawn seed, so used= can say it
+            std::mt19937_64 rng(q.s.seed);
             const double t0 = has_images ? t_req : now_s();  // the prompt time of a picture request includes the picture encoding
             int done = start;
             bool cancelled = false, failed = false;
@@ -457,7 +460,7 @@ inline int hy4s_serve_main(const ServeOpts& o) {
             const char* finish = "length";
             const double t1 = now_s();
             if (cancelled) {
-                proto("DONE 0 %d %.1f 0.0 cancel", T0, prompt_ms);
+                proto("DONE 0 %d %.1f 0.0 cancel%s", T0, prompt_ms, strata::used_tail(q.s, "off", 0).c_str());
                 fwd = 0;
                 continue;
             }
@@ -523,7 +526,8 @@ inline int hy4s_serve_main(const ServeOpts& o) {
             if (!o.session_reuse || has_images) fwd = 0;
             r.vis = nullptr;
             const double decode_ms = (now_s() - t1) * 1000.0;
-            proto("DONE %d %d %.1f %.1f %s %ld %ld %d", made, T0, prompt_ms, decode_ms, finish, spec ? spec->S.accepted - acc0 : 0L, spec ? spec->S.drafted - off0 : 0L, start);
+            proto("DONE %d %d %.1f %.1f %s %ld %ld %d%s", made, T0, prompt_ms, decode_ms, finish, spec ? spec->S.accepted - acc0 : 0L, spec ? spec->S.drafted - off0 : 0L, start,
+                  strata::used_tail(q.s, spec_path ? "dfly2" : "off", spec_path ? spec->cfg.K : 0).c_str());
         }
         wait();
         // QUIT / EOF: leave without running the destructors. After some request mixes (cancel, errors) the teardown of the async Engram tasks / runtime threads did not return in

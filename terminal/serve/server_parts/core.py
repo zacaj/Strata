@@ -367,50 +367,49 @@ EFFECTIVE_SAMPLING_KEYS = ("temperature", "top_p", "top_k", "min_p", "repetition
                            "thinking_budget_tokens")
 
 
-def engine_settings(args) -> dict:
-    """The drafting and KV-cache settings the engine was started with (its launch args), for strata_effective: the
-    drafter (--draft kind, else mtp when the draft layer is loaded, else off), its draft length (--spec N), and the
-    cache types (--kv, or --cache-type-k / --cache-type-v). Keys the args do not name are left out."""
-    def after(flag):
-        for i, a in enumerate(args):
-            if a == flag and i + 1 < len(args):
-                return args[i + 1]
-            if a.startswith(flag + "="):
-                return a.split("=", 1)[1]
-        return None
-    out = {"drafting": after("--draft") or ("mtp" if "--mtp" in args else "off")}
-    if out["drafting"] != "off" and after("--spec") is not None:
-        out["draft_max"] = after("--spec")
-    if after("--kv") is not None:
-        out["kv_k"] = out["kv_v"] = after("--kv")
-    else:
-        for key, flag in (("kv_k", "--cache-type-k"), ("kv_v", "--cache-type-v")):
-            if after(flag) is not None:
-                out[key] = after(flag)
+def used_values(token: str) -> dict:
+    """The engine's `used=key:value,...` token of a DONE / BDONE line: what that generation actually ran with."""
+    out = {}
+    for pair in token.split(","):
+        key, colon, value = pair.partition(":")
+        if colon:
+            out[key] = value
     return out
+
+
+def engine_settings(info: dict, used: dict | None = None) -> dict:
+    """strata_effective's drafting, draft_max, kv_k and kv_v, as the engine itself reports them: the request's DONE
+    line (`used`) over its start-up INFO use_* fields.  Never guessed from the launch args: what the engine does not
+    say is left out."""
+    used = used or {}
+    out = {}
+    for key, said, start in (("drafting", "draft", "use_drafter"), ("draft_max", "draft_max", "use_draft_max"),
+                             ("kv_k", "kv_k", "use_kv_k"), ("kv_v", "kv_v", "use_kv_v")):
+        value = used.get(said, info.get(start))
+        if value is not None:
+            out[key] = str(value)
+    if out.get("drafting") in ("off", "none"):
+        out["drafting"] = "off"
+        out.pop("draft_max", None)
+    return out
+
+
+def engine_params(used: dict) -> dict:
+    """The sampling the engine ran the request with, from its `used` token: only the keys it reported."""
+    got = {}
+    for key in ("temperature", "top_p", "min_p", "penalty_repeat", "penalty_freq", "penalty_present"):
+        if key in used:
+            got[key] = float(used[key])
+    for key in ("top_k", "penalty_last_n", "seed"):
+        if key in used:
+            got[key] = int(used[key])
+    if "temperature" in got:
+        got["greedy"] = got["temperature"] <= 0.0
+    return got
 
 
 def _positive_int(v) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and v > 0
-
-
-def engine_params(keys: str) -> dict:
-    """What the engine runs a request with, from the sampling keys it was sent (StrataEngine.sampling_keys), with
-    the engine's own defaults for every key left out (serve: GEN's parser in src/program/generate.cpp): greedy when
-    there is no temperature, top_k 20, no penalties, and no seed (the engine then takes one from its clock)."""
-    got = {}
-    for tok in keys.split():
-        k, _, v = tok.partition("=")
-        if k in ("temperature", "top_p", "min_p", "penalty_repeat", "penalty_freq", "penalty_present"):
-            got[k] = float(v)
-        elif k in ("top_k", "penalty_last_n", "seed", "pin"):
-            got[k] = int(v)
-    greedy = got.get("temperature", 0.0) <= 0.0
-    return {"greedy": greedy, "temperature": 0.0 if greedy else got["temperature"],
-            "top_p": got.get("top_p", 1.0), "top_k": got.get("top_k", 20), "min_p": got.get("min_p", 0.0),
-            "penalty_repeat": got.get("penalty_repeat", 1.0), "penalty_freq": got.get("penalty_freq", 0.0),
-            "penalty_present": got.get("penalty_present", 0.0), "penalty_last_n": got.get("penalty_last_n", 0),
-            "seed": got.get("seed"), "keys": keys.strip()}
 
 
 def prompt_tokens_seen(prompt_tokens: int, last: dict) -> int:

@@ -46,6 +46,7 @@
 #include "../src/env.hpp"
 #include "../src/session.hpp"
 #include "sfnx_input.hpp"
+#include "strata/serve_used.hpp"
 
 namespace {
 
@@ -318,6 +319,7 @@ GenReq parse_gen(const std::string& line, int vocab, int pad, bool batch, bool i
     }
     if (is >> word) throw std::runtime_error(cmd + ": text after the token ids");
     if (ids.empty()) throw std::runtime_error(cmd + ": no token ids");
+    if (!r.s.seed) r.s.seed = std::random_device{}();   // the drawn seed, so used= can say it
     try {
         fnx::check_sampling(r.s);
     } catch (const std::runtime_error& ex) {
@@ -373,6 +375,17 @@ std::vector<int> tail(const std::vector<int>& v, int n) {
 }
 
 // a slot: a lane with its conversation, and when decoding in the batch its request's state
+// the DONE / BDONE line's used= token: what the request ran with (serve_used.hpp)
+std::string used_tail(const fnx::Sampling& s, bool drafted, const std::string& kind, int K) {
+    strata::ServeUsed u;
+    u.num("temperature", s.temperature).num("top_p", s.top_p).count("top_k", (unsigned long long) std::max(0, s.top_k))
+     .num("min_p", s.min_p).num("penalty_repeat", s.pen_repeat).num("penalty_freq", s.pen_freq)
+     .num("penalty_present", s.pen_present).num("penalty_last_n", s.pen_last_n);
+    if (s.seed) u.count("seed", *s.seed);
+    u.draft(drafted ? kind.c_str() : "off", drafted ? K : 0);
+    return u.s;
+}
+
 struct Slot {
     int lane = -1;
     std::unique_ptr<fnx::Session> sess;
@@ -588,9 +601,12 @@ struct Server {
     void finish_slot(int i, fnx::Finish f) {
         Slot& sl = slots[(size_t) i];
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sl.t0).count();
-        char buf[128];
+        char buf[512];
         std::snprintf(buf, sizeof buf, "BDONE %d %d %s %.1f %ld %ld %d", i, sl.produced, fnx::finish_name(f), ms, dec ? sl.bl.accepted : 0L,
                       dec ? sl.bl.offered : 0L, sl.rounds);
+        const std::string used = used_tail(sl.s, dec && sl.bl.offered > 0, a.draft, a.K);
+        const size_t at = std::strlen(buf);
+        std::snprintf(buf + at, sizeof buf - at, "%s", used.c_str());
         say(buf);
         sl.decoding = false;
         sl.sat_out = 0;
@@ -799,9 +815,9 @@ struct Server {
         return best;
     }
 
-    void done_line(const fnx::GenStats& st, fnx::Finish f) {
+    void done_line(const fnx::Sampling& used_s, const fnx::GenStats& st, fnx::Finish f) {
         char buf[1024];   // the drafts_pos tail: up to 16 positions
-        const std::string tail = st.depth.tail();
+        const std::string tail = st.depth.tail() + used_tail(used_s, st.drafts_offered > 0, a.draft, a.K);
         std::snprintf(buf, sizeof buf, "DONE %d %d %.1f %.1f %s %ld %ld %d%s", st.generated, st.prompt_tokens, st.prompt_ms, st.decode_ms,
                       fnx::finish_name(f), st.drafts_accepted, st.drafts_offered, st.reused, tail.c_str());
         say(buf);
@@ -871,7 +887,7 @@ struct Server {
                 std::fprintf(stderr, "sfnx: solo read gave way after %d of %zu tokens; slot %d holds them\n", it.read, r.ids.size(), slot);
                 say("YIELDED " + std::to_string(slot) + " " + std::to_string(it.read));
             }
-            done_line(st, fnx::Finish::cancel);
+            done_line(r.s, st, fnx::Finish::cancel);
             return;
         } catch (const fnx::Refused& ex) {   // no room for the read: this request fails, the lane keeps what was read
             reading = -1;
@@ -886,7 +902,7 @@ struct Server {
         } pool_short{e};
         e.on_pool_short = [this, slot](int, int pages) { make_room(e.free_pages() + pages, slot); };
         const fnx::Finish f = s.generate(r.max_new, r.s, [&](int t) { say("T " + std::to_string(t)); }, &in.stop_now, st);
-        done_line(st, f);
+        done_line(r.s, st, f);
         std::fprintf(stderr, "sfnx: slot %d: prompt %d tokens = %d reused + %d read in %.0f ms, %d generated in %.0f ms (%.1f tok/s), "
                              "drafts %ld of %ld, %d rounds (%d with lookup drafts, %.2f ms a round)\n",
                      slot, st.prompt_tokens, st.reused, st.prompt_tokens - st.reused, st.prompt_ms, st.generated, st.decode_ms,
@@ -931,7 +947,7 @@ struct Server {
             if (in.yielded(i, r.seq) || in.bstopped(i, r.seq) || in.stop_now) {
                 if (in.yielded(i, r.seq)) say("YIELDED " + std::to_string(i) + " 0");
                 fnx::GenStats st;   // nothing read: prompt_tokens 0
-                done_line(st, fnx::Finish::cancel);
+                done_line(r.s, st, fnx::Finish::cancel);
                 say("BADM " + std::to_string(i) + " 0");
                 return;
             }
@@ -947,7 +963,7 @@ struct Server {
             reading = -1;
             if (in.yielded(i, r.seq)) say("YIELDED " + std::to_string(i) + " " + std::to_string(it.read));
             st.prompt_tokens = it.read;
-            done_line(st, fnx::Finish::cancel);
+            done_line(r.s, st, fnx::Finish::cancel);
             say("BADM " + std::to_string(i) + " 0");
             return;
         } catch (const fnx::Refused& ex) {
@@ -956,7 +972,7 @@ struct Server {
             return;
         }
         if (in.bstopped(i, r.seq)) {   // BSTOP after the last chunk (or a prompt with nothing to read): cancelled before its first token
-            done_line(st, fnx::Finish::cancel);
+            done_line(r.s, st, fnx::Finish::cancel);
             say("BADM " + std::to_string(i) + " 0");
             sl.idle_since = std::chrono::steady_clock::now();
             return;
@@ -977,7 +993,7 @@ struct Server {
         st.generated = 1;
         st.decode_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
         const bool more = !is_eos(tok, a.eos) && r.max_new > 1;
-        done_line(st, is_eos(tok, a.eos) ? fnx::Finish::stop : fnx::Finish::length);
+        done_line(r.s, st, is_eos(tok, a.eos) ? fnx::Finish::stop : fnx::Finish::length);
         say("BADM " + std::to_string(i) + (more ? " 1" : " 0"));
         if (!more) {
             sl.idle_since = std::chrono::steady_clock::now();
@@ -1183,6 +1199,13 @@ int main(int argc, char** argv) {
                                  "(docs/verification.md, \"Other card counts\")\n", fnx::NCARD);
         say("INFO engine=sfnx version=0.2 backend=sycl split=all-cards cards=2 spec=" + std::to_string(a.K) + " conversation_cache_mib=" + std::to_string(a.cache_mib) +
             (a.batch > 1 ? " batch_slots=" + std::to_string(a.batch) + " slot_cache=1" : ""));
+#if FNX_27B
+        const std::string kv = "f16";
+#else
+        const std::string kv = fnx::kv_q8() ? "int8" : "f16";
+#endif
+        say("INFO use_drafter=" + (a.K > 0 ? a.draft : std::string("off")) + " use_draft_max=" + std::to_string(a.K) +
+            " use_kv_k=" + kv + " use_kv_v=" + kv);
         say("READY " + std::to_string(a.max_ctx) + " stop");
         reader = std::thread([&] { in.run(); });
         try {

@@ -137,6 +137,7 @@
 #include "strata/core/spill_gate.hpp"
 #include "strata/core/pcie_share_rule.hpp"
 #include "strata/spec/draft_tally.hpp"
+#include "strata/serve_used.hpp"
 #include "strata/core/verify.hpp"
 #include "strata/core/r9700_q4.hpp"
 #include "strata/core/mtp.hpp"
@@ -513,6 +514,17 @@ static void print_lp_line(const std::vector<float>& row, int32_t token, int k,
             std::printf(" %d:%.6f", ord[(size_t) j], (double) row[(size_t) ord[(size_t) j]] - lse);
     }
     std::printf("\n");
+}
+
+// the DONE / BDONE line's used= token (serve_used.hpp): what a generation ran with.  top_k: the sampler's widest list is
+// 64, which is also what 0 and anything above it mean (SamplerParams::top_k)
+static std::string serve_used_tail(const strata::kernels::SamplerParams& s, const char* drafter, int draft_max) {
+    strata::ServeUsed u;
+    u.num("temperature", s.greedy ? 0.0 : s.temperature).num("top_p", s.top_p)
+     .count("top_k", (unsigned long long) (s.top_k <= 0 || s.top_k > 64 ? 64 : s.top_k)).num("min_p", s.min_p)
+     .num("penalty_repeat", s.penalty_repeat).num("penalty_freq", s.penalty_freq).num("penalty_present", s.penalty_present)
+     .num("penalty_last_n", s.penalty_last_n).count("seed", s.seed).draft(drafter, draft_max);
+    return u.s;
 }
 
 namespace {
@@ -21869,6 +21881,8 @@ int main(int argc, char** argv) {
             if (cudaGetDevice(&rdev) == cudaSuccess && strata::core::conversation_copy_stream_prewarm(rdev))
                 std::fprintf(stderr, "strata serve: conversation copy stream ready on GPU %d before the first request\n", rdev);
         }
+        std::printf("INFO use_drafter=%s use_draft_max=%d use_kv_k=%s use_kv_v=%s\n",
+                    use_df2 ? "dflash2" : use_mtp && o.spec >= 2 ? "mtp" : "off", o.spec, o.kv.c_str(), o.kv.c_str());
         std::printf("READY %lld stop hold holdb\n", (long long) o.max_context);   // "stop": this engine honours STOP; "hold": GEN hold=N:ID; "holdb": the --batch slots end at the hold too (BDONE hold)
         std::fflush(stdout);
         std::string line;
@@ -22340,6 +22354,7 @@ int main(int argc, char** argv) {
             uint64_t caps = 0;             ///< Verifier::graphs_made() then (a round across a capture is not timed)
             int64_t p = 0;                 ///< its position
             int64_t produced = 0, max_new = 0;
+            strata::kernels::SamplerParams used_sp;   ///< its request's sampling, for BDONE's used=
             int64_t drafts_off = 0, drafts_acc = 0;   ///< --batch-mtp: the proposals its windows checked / kept since the admission (BDONE's drafts=, #5890)
             strata::core::SlotHold hold;   ///< GEN / BGEN hold=N:ID (the server's thinking budget): the slot ends with BDONE "hold" after N emitted tokens unless ID came first
             Clock::time_point t0;
@@ -24688,7 +24703,7 @@ int main(int argc, char** argv) {
                                          "(BDONE nonfinite) and the next request reads its prompt from token 0\n", b,
                                  (long long) pos[first[t]]);
                     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
-                    std::printf("BDONE %d %lld nonfinite %.1f\n", b, (long long) sl.produced, ms);
+                    std::printf("BDONE %d %lld nonfinite %.1f%s\n", b, (long long) sl.produced, ms, serve_used_tail(sl.used_sp, sl.drafts_off > 0 ? (batch_df2 ? "dflash2" : "mtp") : "off", 0).c_str());
                     sl.active = false;
                     sl.cached = false;
                     sl.checks.clear();
@@ -24729,7 +24744,7 @@ int main(int argc, char** argv) {
                                     : sl.p + 2 > o.max_context ? "length" : nullptr;
                     if (fin != nullptr) {
                         const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
-                        std::printf("BDONE %d %lld %s %.1f%s\n", b, (long long) sl.produced, fin, ms, strata::program::bdone_drafts_text(sl.drafts_off, sl.drafts_acc).c_str());
+                        std::printf("BDONE %d %lld %s %.1f%s%s\n", b, (long long) sl.produced, fin, ms, strata::program::bdone_drafts_text(sl.drafts_off, sl.drafts_acc).c_str(), serve_used_tail(sl.used_sp, sl.drafts_off > 0 ? (batch_df2 ? "dflash2" : "mtp") : "off", 0).c_str());
                         sl.active = false;
                         sl.draft_ready = false;
                         sl.n_drafts = 0;
@@ -25576,7 +25591,7 @@ int main(int argc, char** argv) {
                     std::fprintf(stderr, "strata batch: non-finite logits (#879) in slot %d at position %lld: it ends (BDONE "
                                          "nonfinite) and the next request reads its prompt from token 0\n", b, (long long) sl.p);
                     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
-                    std::printf("BDONE %d %lld nonfinite %.1f\n", b, (long long) sl.produced, ms);
+                    std::printf("BDONE %d %lld nonfinite %.1f%s\n", b, (long long) sl.produced, ms, serve_used_tail(sl.used_sp, sl.drafts_off > 0 ? (batch_df2 ? "dflash2" : "mtp") : "off", 0).c_str());
                     sl.active = false;
                     sl.fly = 0;
                     sl.cached = false;
@@ -25593,7 +25608,7 @@ int main(int argc, char** argv) {
                     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
                     char rd_txt[40] = "";   // (STRATA_SLOT_READ: what the slot's own read of the turn took)
                     if (sl.rd_ms > 0.0) std::snprintf(rd_txt, sizeof rd_txt, " read=%.1f", sl.rd_ms);
-                    std::printf("BDONE %d %lld %s %.1f%s%s\n", blk.b, (long long) sl.produced, fin, ms, rd_txt, strata::program::bdone_drafts_text(sl.drafts_off, sl.drafts_acc).c_str());
+                    std::printf("BDONE %d %lld %s %.1f%s%s%s\n", blk.b, (long long) sl.produced, fin, ms, rd_txt, strata::program::bdone_drafts_text(sl.drafts_off, sl.drafts_acc).c_str(), serve_used_tail(sl.used_sp, sl.drafts_off > 0 ? (batch_df2 ? "dflash2" : "mtp") : "off", 0).c_str());
                     sl.active = false;
                     sl.draft_ready = false;
                     // a cache again (#857), as on the pipelined path without drafts: final once its commits have run
@@ -25828,7 +25843,7 @@ int main(int argc, char** argv) {
                                              "ends (BDONE nonfinite) and the next request reads its prompt from token 0\n",
                                      b, (long long) sl.p);
                         const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
-                        std::printf("BDONE %d %lld nonfinite %.1f\n", b, (long long) sl.produced, ms);
+                        std::printf("BDONE %d %lld nonfinite %.1f%s\n", b, (long long) sl.produced, ms, serve_used_tail(sl.used_sp, sl.drafts_off > 0 ? (batch_df2 ? "dflash2" : "mtp") : "off", 0).c_str());
                         sl.active = false;
                         sl.cached = false;
                         sl.checks.clear();
@@ -25851,7 +25866,7 @@ int main(int argc, char** argv) {
                     sl.ids.push_back(sl.x);
                     if (fin != nullptr) {
                         const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
-                        std::printf("BDONE %d %lld %s %.1f%s\n", b, (long long) sl.produced, fin, ms, strata::program::bdone_drafts_text(sl.drafts_off, sl.drafts_acc).c_str());
+                        std::printf("BDONE %d %lld %s %.1f%s%s\n", b, (long long) sl.produced, fin, ms, strata::program::bdone_drafts_text(sl.drafts_off, sl.drafts_acc).c_str(), serve_used_tail(sl.used_sp, sl.drafts_off > 0 ? (batch_df2 ? "dflash2" : "mtp") : "off", 0).c_str());
                         sl.active = false;
                         sl.draft_ready = false;
                         sl.n_drafts = 0;
@@ -27280,6 +27295,8 @@ int main(int argc, char** argv) {
                 std::printf("ERR linear requires greedy decoding\n");
                 continue;
             }
+            if (!req_seed)   // drawn once, so every window of the request and its used= token say the same seed
+                req_seed = (unsigned long long) std::chrono::steady_clock::now().time_since_epoch().count();
             // per-request sampling for the verify window's head (greedy when temperature is absent)
             auto request_sampling = [&]() {
                 strata::kernels::SamplerParams s;
@@ -27287,8 +27304,7 @@ int main(int argc, char** argv) {
                 s.temperature = req_temperature;
                 s.top_p = req_top_p;
                 s.top_k = req_top_k;
-                s.seed = req_seed ? req_seed
-                                  : (unsigned long long) std::chrono::steady_clock::now().time_since_epoch().count();
+                s.seed = req_seed;
                 s.min_p = std::clamp(req_min_p, 0.0f, 1.0f);
                 s.penalty_last_n = std::max(req_penalty_last_n, 0);
                 s.penalty_repeat = req_penalty_repeat;
@@ -27838,6 +27854,7 @@ int main(int argc, char** argv) {
                     }
                     const strata::kernels::SamplerParams rd_sp = request_sampling();
                     bs[(size_t) b].pad_ready = false;
+                    bs[(size_t) b].used_sp = rd_sp;
                     ver.set_slot_sampling(b, rd_sp);   // the request's own sampling, row by row
                     if (!ver.set_slot_logit_bias(b, req_bias, err)) {   // and its own logit bias
                         std::printf("ERR %s\n", err.c_str());
@@ -27918,8 +27935,9 @@ int main(int argc, char** argv) {
                                  (long long) rd_from, from_ck ? "its turn checkpoint" : "all it holds", set_ms);
                     // DONE <generated 0> <prompt> <prompt ms> <decode ms> length <drafts> <reused> ... <read>: the admission's
                     // answer without a token; the reply's first one is the slot's first BT, its BDONE says what the read took
-                    std::printf("DONE 0 %lld %.1f 0.0 length 0 0 %lld 0 0 0 0 0.0 %lld 0 chunk=0 experts_streamed=0\n",
-                                (long long) n, set_ms, (long long) rd_from, (long long) (n - rd_from));
+                    std::printf("DONE 0 %lld %.1f 0.0 length 0 0 %lld 0 0 0 0 0.0 %lld 0 chunk=0 experts_streamed=0%s\n",
+                                (long long) n, set_ms, (long long) rd_from, (long long) (n - rd_from),
+                                serve_used_tail(rd_sp, "off", 0).c_str());
                     std::printf("BADM %d 1\n", b);
                     std::fflush(stdout);
                     adm_drain_ms = 0.0;
@@ -35692,6 +35710,10 @@ int main(int argc, char** argv) {
                                   (long long) (drive.d.cache->layers() * drive.d.cache->experts_per_layer()));
                     tail_txt += b;
                 }
+                {
+                    const char* drafter = req_df2 ? "dflash2" : use_mtp && o.spec >= 2 ? "mtp" : "off";
+                    tail_txt += serve_used_tail(req_sp, drafter, std::strcmp(drafter, "off") != 0 ? o.spec : 0);
+                }
                 std::printf("DONE %lld %lld %.1f %.1f %s %lld %lld %lld %lld %lld %lld %lld %.1f %lld %lld%s chunk=%lld "
                             "experts_streamed=%lld%s\n",
                             (long long) produced_n,
@@ -35767,6 +35789,7 @@ int main(int argc, char** argv) {
                     sl.p = p;
                     sl.produced = 1;
                     sl.max_new = admit_max_new;
+                    sl.used_sp = req_sp;
                     sl.hold = strata::core::slot_hold_from(req_hold_n, req_hold_id, hold_on);   // the thinking budget goes on in the slot's windows (hold_on: the first token was not ID)
                     sl.t0 = Clock::now();
                     sl.ids = live;

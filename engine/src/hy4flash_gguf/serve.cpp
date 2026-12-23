@@ -9,6 +9,7 @@
 #include "strata/hy4flash_gguf/mat.hpp"
 #include "strata/hy4flash_gguf/mtp.hpp"
 #include "strata/spec/draft_tally.hpp"
+#include "strata/serve_used.hpp"
 #include <cuda_runtime.h>
 #include <algorithm>
 #include <stdexcept>
@@ -184,6 +185,8 @@ int serve_loop(const ServeState& s) {
         std::printf("INFO conversation_cache_mib=%d conversation_cache_slots=%d\n",
                     s.conversation_cache_mib, s.conversation_cache_slots);
     std::printf("INFO hy4_flash_raw_completion=1\n");
+    std::printf("INFO use_drafter=%s use_draft_max=%d\n", s.dfly ? "dfly2" : s.mtp ? "mtp" : "off",
+                s.dfly ? (int) s.dfly_k_max : s.mtp ? (int) s.draft_tokens : 0);
     std::printf("READY %d stop\n", s.max_context);
     std::fflush(stdout);
 
@@ -569,8 +572,14 @@ int serve_loop(const ServeState& s) {
         const double total_ms = ms_since(t_prompt);
         // The common server reads accepted/offered/reused from the same DONE
         // fields for every model. Speculative tokens are emitted only after verification.
-        std::printf("DONE %d %d %.1f %.1f %s %ld %ld %zu%s\n", produced, (int) ids.size(), prompt_ms,
-                    total_ms - prompt_ms, finish, drafts_accepted, drafts_offered, reuse, dtally.tail().c_str());
+        const bool used_dfly = s.dfly != nullptr && !picture;
+        strata::ServeUsed used;
+        used.num("temperature", sc.temperature).num("top_p", sc.top_p).count("top_k", (unsigned long long) std::max(0, sc.top_k))
+            .num("penalty_repeat", sc.repeat_penalty).num("penalty_last_n", sc.repeat_last).count("seed", sampler.seed())
+            .draft(used_dfly ? "dfly2" : request_mtp ? "mtp" : "off",
+                   used_dfly ? (int) s.dfly_k_max : request_mtp ? (int) s.draft_tokens : 0);
+        std::printf("DONE %d %d %.1f %.1f %s %ld %ld %zu%s%s\n", produced, (int) ids.size(), prompt_ms,
+                    total_ms - prompt_ms, finish, drafts_accepted, drafts_offered, reuse, dtally.tail().c_str(), used.c_str());
         if(request_mtp)std::fprintf(stderr,"HY4_FLASH_MTP_STATS windows=%ld accepted=%ld offered=%ld draft_ms=%.3f verify_ms=%.3f catchup_ms=%.3f\n",
             windows,drafts_accepted,drafts_offered,draft_ms,verify_ms,catchup_ms);
         if (s.dfly != nullptr && !picture)

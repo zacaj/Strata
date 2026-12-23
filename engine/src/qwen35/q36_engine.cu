@@ -38,6 +38,7 @@
 #include "strata/qwen35/engine.hpp"
 #include "strata/qwen35/sampling.hpp"
 #include "strata/qwen35/expert_info.hpp"
+#include "strata/serve_used.hpp"
 #include "strata/qwen35/hybrid_fit.hpp"
 #include "q36_kernels.cuh"
 #if defined(STRATA_Q36_CPU_POOL)
@@ -4863,6 +4864,15 @@ std::string build_images(const std::string& path, const std::vector<int32_t>& id
 
 // ------------------------------------------------------------------------------------------------ serve
 /// A batch slot: a session decoding (its next token is `x`, not yet in the state).
+// the DONE / BDONE line's used= token: what the request ran with (serve_used.hpp; seed 0 is a seed here, not "none")
+static std::string used_tail(const Sampling& s, const char* drafter, int draft_max) {
+    strata::ServeUsed u;
+    u.num("temperature", s.temperature).num("top_p", s.top_p).count("top_k", static_cast<unsigned>(s.top_k)).num("min_p", s.min_p)
+     .num("penalty_repeat", s.repeat).num("penalty_freq", s.freq).num("penalty_present", s.present)
+     .num("penalty_last_n", s.last_n).count("seed", s.seed).draft(drafter, draft_max);
+    return u.s;
+}
+
 struct Slot {
     bool active = false, stop = false;
     int32_t x = 0;
@@ -4999,7 +5009,8 @@ struct Serve {
                 const char* fin = is_eos(y) ? "stop" : sl.stop ? "cancel" : sl.produced >= sl.max_new ? "length"
                                   : ss.pos + j + 2 > E.ctx ? "length" : nullptr;
                 if (fin) {
-                    std::printf("BDONE %d %lld %s %.1f\n", b, (long long) sl.produced, fin, ms_since(sl.t0));
+                    std::printf("BDONE %d %lld %s %.1f%s\n", b, (long long) sl.produced, fin, ms_since(sl.t0),
+                                used_tail(sl.smp, sl.offered > 0 ? "mtp" : "off", sl.offered > 0 ? 1 : 0).c_str());
                     if (sl.offered > 0)
                         std::fprintf(stderr, "strata batch: slot %d: %lld of %lld MTP proposals accepted\n", b, sl.accepted,
                                      sl.offered);
@@ -5097,7 +5108,8 @@ struct Serve {
             const char* fin = is_eos(y) ? "stop" : sl.stop ? "cancel" : sl.produced >= sl.max_new ? "length"
                               : ss.pos + 1 > E.ctx ? "length" : nullptr;
             if (fin) {
-                std::printf("BDONE %d %lld %s %.1f\n", b, (long long) sl.produced, fin, ms_since(sl.t0));
+                std::printf("BDONE %d %lld %s %.1f%s\n", b, (long long) sl.produced, fin, ms_since(sl.t0),
+                                used_tail(sl.smp, sl.offered > 0 ? "mtp" : "off", sl.offered > 0 ? 1 : 0).c_str());
                 sl.active = false;
                 ss.active = false;
                 --n_active;
@@ -5320,7 +5332,8 @@ struct Serve {
         E.sess[(size_t) E.cur].pos = E.pos;
         const double prompt_ms = ms_since(t0);
         if (cancelled) {
-            std::printf("DONE 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0 0 0 0.0 %lld 0\n", ids.size(), prompt_ms, reuse, (long long) got);
+            std::printf("DONE 0 %zu %.1f 0.0 cancel 0 0 %zu 0 0 0 0 0.0 %lld 0%s\n", ids.size(), prompt_ms, reuse, (long long) got,
+                        used_tail(smp, "off", 0).c_str());
             if (adm) std::printf("BADM %d 0\n", slot);
             std::fflush(stdout);
             return;
@@ -5361,8 +5374,8 @@ struct Serve {
             const char* fin = is_eos(nx) ? "stop" : stop.load() ? "cancel" : max_new <= 1 ? "length"
                               : E.pos + 1 > E.ctx ? "length" : nullptr;
             const bool cont = fin == nullptr;
-            std::printf("DONE %lld %zu %.1f %.1f %s 0 0 %zu 0 0 0 0 0.0 %lld 0\n", produced, ids.size(), prompt_ms,
-                        ms_since(d0), cont ? "length" : fin, reuse, (long long) fresh);
+            std::printf("DONE %lld %zu %.1f %.1f %s 0 0 %zu 0 0 0 0 0.0 %lld 0%s\n", produced, ids.size(), prompt_ms,
+                        ms_since(d0), cont ? "length" : fin, reuse, (long long) fresh, used_tail(smp, "off", 0).c_str());
             if (cont) {
                 Slot& sl = slots[(size_t) slot];
                 sl = Slot{};
@@ -5431,8 +5444,9 @@ struct Serve {
         }
         E.sess[(size_t) E.cur].pos = E.pos;
         const double decode_ms = ms_since(d0);
-        std::printf("DONE %lld %zu %.1f %.1f %s %lld %lld %zu 0 0 0 0 0.0 %lld 0\n", produced, ids.size(), prompt_ms,
-                    decode_ms, finish, accepted, offered, reuse, (long long) fresh);
+        std::printf("DONE %lld %zu %.1f %.1f %s %lld %lld %zu 0 0 0 0 0.0 %lld 0%s\n", produced, ids.size(), prompt_ms,
+                    decode_ms, finish, accepted, offered, reuse, (long long) fresh,
+                    used_tail(smp, spec ? "mtp" : "off", spec ? E.mtp_d : 0).c_str());
         std::fflush(stdout);
         std::fprintf(stderr, "strata serve: session %d: prompt %zu tokens = %zu reused + %lld read in %.0f ms (%.1f tok/s), "
                      "%lld generated in %.0f ms (%.1f tok/s), drafts accepted %lld of %lld (%s), %d ckpt\n", s, ids.size(), reuse,
@@ -5449,6 +5463,11 @@ struct Serve {
     int run() {
         if (E.n_sess > 1) std::printf("INFO batch_slots=%d slot_cache=1\n", E.n_sess);
         if (E.expert_info.experts > 0) std::fputs(strata::qwen35::expert_info_line(E.expert_info).c_str(), stdout);   // #5012
+        {
+            static const char* const kv_arg[] = {"fp32", "fp16", "int8", "fp4"};   // --kv's own words (KvMode)
+            std::printf("INFO use_drafter=%s use_draft_max=%d use_kv_k=%s use_kv_v=%s\n", E.mtp_d > 0 ? "mtp" : "off", E.mtp_d,
+                        kv_arg[E.kv_mode], kv_arg[E.kv_mode]);
+        }
         std::printf("READY %d stop\n", E.ctx);
         std::fflush(stdout);
         std::thread reader([&] {

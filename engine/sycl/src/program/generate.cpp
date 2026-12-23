@@ -104,6 +104,7 @@ namespace strata::prefill { bool set_ep_peer(Prefill& pf, int device, core::Expe
 #include "strata/program/conv_cache.hpp"
 #include "strata/program/message_boundary.hpp"
 #include "strata/spec/draft_policy.hpp"
+#include "strata/serve_used.hpp"
 #include "strata/spec/draft_source.hpp"
 #include "strata/spec/suffix_drafter.hpp"
 #include "strata/kernels/cvec.hpp"
@@ -180,6 +181,17 @@ static const void* memmem(const void* h, size_t hn, const void* n, size_t nn) {
     return nullptr;
 }
 #endif
+
+// the DONE / BDONE line's used= token (serve_used.hpp): what a generation ran with.  top_k: the sampler's widest list is
+// 64, which is also what 0 and anything above it mean (SamplerParams::top_k)
+static std::string serve_used_tail(const strata::kernels::SamplerParams& s, const char* drafter, int draft_max) {
+    strata::ServeUsed u;
+    u.num("temperature", s.greedy ? 0.0 : s.temperature).num("top_p", s.top_p)
+     .count("top_k", (unsigned long long) (s.top_k <= 0 || s.top_k > 64 ? 64 : s.top_k)).num("min_p", s.min_p)
+     .num("penalty_repeat", s.penalty_repeat).num("penalty_freq", s.penalty_freq).num("penalty_present", s.penalty_present)
+     .num("penalty_last_n", s.penalty_last_n).count("seed", s.seed).draft(drafter, draft_max);
+    return u.s;
+}
 
 namespace {
 bool sycl_mirror_adapt() {
@@ -10683,6 +10695,8 @@ int main(int argc, char **argv) try {
                 }).detach();
         }
         strata::uc_probe("ready");
+        std::printf("INFO use_drafter=%s use_draft_max=%d use_kv_k=%s use_kv_v=%s\n",
+                    use_df2 ? "dflash2" : use_mtp && o.spec >= 2 ? "mtp" : "off", o.spec, o.kv.c_str(), o.kv.c_str());
         std::printf("READY %lld stop\n", (long long) o.max_context);   // "stop": this engine honours STOP
         std::fflush(stdout);
         std::string line;
@@ -10881,6 +10895,7 @@ int main(int argc, char **argv) try {
             int64_t p = 0;                 ///< its position
             int64_t produced = 0, max_new = 0;
             Clock::time_point t0;
+            strata::kernels::SamplerParams used_sp;   ///< its request's sampling, for BDONE's used=
             // the slot's own conversation cache: the tokens its sessions hold (the prompt, then every token a window
             // fed).  Kept when the request ends (`cached`), so the next turn of that conversation continues from it
             // instead of reading its history again (see `slot_source` in the request path).
@@ -11326,7 +11341,7 @@ int main(int argc, char **argv) try {
                                     : sl.p + 2 > o.max_context ? "length" : nullptr;
                     if (fin != nullptr) {
                         const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
-                        std::printf("BDONE %d %lld %s %.1f\n", b, (long long) sl.produced, fin, ms);
+                        std::printf("BDONE %d %lld %s %.1f%s\n", b, (long long) sl.produced, fin, ms, serve_used_tail(sl.used_sp, batch_mtp ? "mtp" : "off", 0).c_str());
                         sl.active = false;
                         sl.cached = o.prompt_cache > 0 && !sl.img;
                         if (!sl.cached && !bslot_ss.empty() && bslot_ss[0][(size_t) b] &&
@@ -11432,7 +11447,7 @@ int main(int argc, char **argv) try {
                     sl.ids.push_back(sl.x);
                     if (fin != nullptr) {
                         const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
-                        std::printf("BDONE %d %lld %s %.1f\n", gi * GS + t, (long long) sl.produced, fin, ms);
+                        std::printf("BDONE %d %lld %s %.1f%s\n", gi * GS + t, (long long) sl.produced, fin, ms, serve_used_tail(sl.used_sp, batch_mtp ? "mtp" : "off", 0).c_str());
                         sl.active = false;
                         sl.cached = false;   // the pipeline's pad rows: a pipelined slot is not reused as a cache
                     } else {
@@ -13137,7 +13152,7 @@ int main(int argc, char **argv) try {
             req_sp.top_p = req_top_p;
             req_sp.top_k = req_top_k;
             req_sp.seed = req_seed ? req_seed
-                                   : (unsigned long long) std::chrono::steady_clock::now().time_since_epoch().count();
+                                   : (unsigned long long) std::chrono::steady_clock::now().time_since_epoch().count();   // (used= says it)
             req_sp.min_p = std::clamp(req_min_p, 0.0f, 1.0f);
             req_sp.penalty_last_n = std::max(req_penalty_last_n, 0);
             req_sp.penalty_repeat = req_penalty_repeat;
@@ -14695,13 +14710,15 @@ int main(int argc, char **argv) try {
                 std::snprintf(chain_txt, sizeof(chain_txt), " %lld %lld %lld %lld %lld", (long long) chain_ok,
                               (long long) chain_drafts, (long long) sfx_ok, (long long) sfx_drafts, (long long) dec_windows);
             if (yielded_at >= 0) std::printf("YIELDED %d %lld\n", yielded_slot, (long long) yielded_at);
-            std::printf("DONE %lld %lld %.1f %.1f %s %lld %lld %lld %lld %lld %lld %lld %.1f %lld %lld%s\n",
+            const char* drafter = use_df2 ? "dflash2" : use_mtp && o.spec >= 2 ? "mtp" : "off";
+            const std::string used = serve_used_tail(req_sp, drafter, std::strcmp(drafter, "off") != 0 ? o.spec : 0);
+            std::printf("DONE %lld %lld %.1f %.1f %s %lld %lld %lld %lld %lld %lld %lld %.1f %lld %lld%s%s\n",
                         (long long) produced_n,
                         (long long) n, prompt_ms, decode_ms, finish, (long long) draft_accepted, (long long) draft_offered,
                         (long long) resume, (long long) req_hits, (long long) req_look,
                         (long long) (src.ram_reads() - ram0), (long long) (src.file_reads() - files0),
                         (double) (src.file_read_bytes() - file_bytes0) / 1e6, (long long) read_n,
-                        (long long) req_offload, chain_txt);
+                        (long long) req_offload, chain_txt, used.c_str());
             std::fflush(stdout);
             strata::uc_probe("after-request");
             if (admit_slot >= 0) {   // --batch: BADM <slot> <1 = continues in the batch windows | 0 = done>
@@ -14723,6 +14740,7 @@ int main(int argc, char **argv) try {
                     sl.p = p;
                     sl.produced = 1;
                     sl.max_new = admit_max_new;
+                    sl.used_sp = req_sp;
                     sl.t0 = Clock::now();
                     sl.ids = live;
                     init_slot_sfx(sl, sl.x);

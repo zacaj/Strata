@@ -17,6 +17,8 @@
 #include "q4_mtp.hpp"
 #include "q4_vision.hpp"
 
+#include "strata/serve_used.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -212,6 +214,15 @@ inline bool parse_gen(const std::string& line, GenReq& r, std::string& err) {
     return true;
 }
 
+// the DONE / BDONE line's used= token: what this request ran with (serve_used.hpp).  seed: the one the RNG was given
+inline std::string used_tail(const GenReq& q, const char* drafter, int draft_max) {
+    strata::ServeUsed u;
+    u.num("temperature", q.temperature).num("top_p", q.top_p).count("top_k", static_cast<unsigned>(q.top_k)).num("min_p", q.min_p)
+     .num("penalty_repeat", q.pen_repeat).num("penalty_freq", q.pen_freq).num("penalty_present", q.pen_present)
+     .num("penalty_last_n", q.pen_last_n).count("seed", q.seed).draft(drafter, draft_max);
+    return u.s;
+}
+
 inline bool finite_row(const float* lg, int V) {
     for (int i = 0; i < V; i += 97) {
         if (!std::isfinite(lg[i])) return false;
@@ -289,6 +300,7 @@ inline int q4_serve(Q4Engine& E, const ServeCfg& cfg) {
           vis_on ? 1 : 0, cfg.loop_passes >= 2 ? 1 : 0,
           cfg.loop_passes >= 2 ? (" loop_passes=" + std::to_string(cfg.loop_passes)).c_str() : "",
           cfg.extra_info.c_str());
+    proto("INFO use_drafter=%s use_draft_max=%d", df2_dev ? "dflash2" : (cfg.mtp ? "mtp" : "off"), df2_dev ? cfg.df2_tree_n - 1 : cfg.spec_k);
     proto("READY %d stop", max_ctx);
 
     float* d_prev_r39 = nullptr;
@@ -369,7 +381,8 @@ inline int q4_serve(Q4Engine& E, const ServeCfg& cfg) {
         for (int t : q.ids) bad_id = bad_id || t < 0 || t >= V;
         if (bad_id) { proto("ERR token id out of range (vocab %d)", V); continue; }
 
-        std::mt19937_64 rng(q.seed ? q.seed : std::random_device{}());
+        if (!q.seed) q.seed = std::random_device{}();   // the drawn seed, so used= can say it
+        std::mt19937_64 rng(q.seed);
         const int room = max_ctx - T0 - 1;
         const int limit = std::min(q.max_new, std::max(0, room));
 
@@ -476,12 +489,14 @@ inline int q4_serve(Q4Engine& E, const ServeCfg& cfg) {
             mtp_sync_ok = false;
             proto("STAT prefetch_hit=0 h2d_mb_per_tok=0 ssd_mb_per_tok=0 decode_tps=0 prefill_tps=%.1f",
                   (fed - start) / std::max(1e-9, prompt_ms / 1000.0));
-            proto("DONE 0 %d %.1f 0.0 cancel 0 0 %d 0 0", T0, prompt_ms, start);
+            proto("DONE 0 %d %.1f 0.0 cancel 0 0 %d 0 0%s", T0, prompt_ms, start, used_tail(q, "off", 0).c_str());
             continue;
         }
 
         int made = 0;
         long spec_offered = 0, spec_accepted = 0;
+        const char* drafter = "off";   // the one this request drafted with
+        int draft_max = 0;
         const char* finish = "length";
         const double t1 = now_s();
 
@@ -520,6 +535,8 @@ inline int q4_serve(Q4Engine& E, const ServeCfg& cfg) {
 
                 if (cfg.dflash2 && !mm_req && cfg.df2_k > 0) {
                     Df2Stats dst{};
+                    drafter = "dflash2";
+                    draft_max = cfg.df2_k;
                     bool nonfin = false;
                     const bool ok = cfg.dflash2->generate_serve(
                         E, first_tok, limit - made, cfg.df2_k, cfg.draft_conf, sp, rng, tok,
@@ -544,6 +561,8 @@ inline int q4_serve(Q4Engine& E, const ServeCfg& cfg) {
                     }
                 } else if (cfg.mtp && !mm_req && cfg.spec_k > 0) {
                     MtpStats mst{};
+                    drafter = "mtp";
+                    draft_max = cfg.spec_k;
                     bool nonfin = false;
                     const bool ok = cfg.mtp->generate_serve(
                         E, first_tok, d_prev_r39, limit - made, cfg.spec_k, sp, rng, tok,
@@ -620,8 +639,8 @@ inline int q4_serve(Q4Engine& E, const ServeCfg& cfg) {
               cfg.h2d_mb_per_tok,
               made > 1 ? (made - 1) / std::max(1e-9, decode_ms / 1000.0) : 0.0,
               (T0 - start) > 0 ? (T0 - start) / std::max(1e-9, prompt_ms / 1000.0) : 0.0);
-        proto("DONE %d %d %.1f %.1f %s %ld %ld %d 0 0",
-              made, T0, prompt_ms, decode_ms, finish, spec_accepted, spec_offered, start);
+        proto("DONE %d %d %.1f %.1f %s %ld %ld %d 0 0%s",
+              made, T0, prompt_ms, decode_ms, finish, spec_accepted, spec_offered, start, used_tail(q, drafter, draft_max).c_str());
     }
     return 0;
 }

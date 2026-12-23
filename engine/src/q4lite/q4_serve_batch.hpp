@@ -78,7 +78,8 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
         Sl& s = sl[0];
         E.select_slot(0);
         { bool mf = false; if (mm_table_for(E, mm_req, mp, mm_dirty, err, mf)) { s.tok.clear(); s.fed = 0; } if (mf) { proto("ERR image: %s", err.c_str()); return 1; } }
-        std::mt19937_64 rng(q.seed ? q.seed : std::random_device{}());
+        if (!q.seed) q.seed = std::random_device{}();   // the drawn seed, so used= can say it
+        std::mt19937_64 rng(q.seed);
         const int limit = std::min(q.max_new, std::max(0, max_ctx - T0 - 1));
         int common = 0;
         {
@@ -115,12 +116,13 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
         const double prompt_ms = (now_s() - t0) * 1000.0;
         if (cancelled) {
             proto("STAT prefetch_hit=0 h2d_mb_per_tok=0 ssd_mb_per_tok=0 decode_tps=0 prefill_tps=%.1f", (s.fed - start) / std::max(1e-9, prompt_ms / 1000.0));
-            proto("DONE 0 %d %.1f 0.0 cancel 0 0 %d 0 0", T0, prompt_ms, start);
+            proto("DONE 0 %d %.1f 0.0 cancel 0 0 %d 0 0%s", T0, prompt_ms, start, used_tail(q, "off", 0).c_str());
             return 0;
         }
         int made = 0;
         const char* finish = "length";
         const double t1 = now_s();
+        const char* drafter = "off";
         while (made < limit) {
             if (lg.size() < static_cast<size_t>(V) || !finite_row(lg.data(), V)) { finish = "nonfinite"; break; }
             apply_penalties(lg.data(), V, q, s.tok, cnt);
@@ -136,6 +138,7 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
                 sp.temperature = q.temperature; sp.top_p = q.top_p; sp.min_p = q.min_p; sp.top_k = q.top_k; sp.seed = q.seed;
                 sp.pen_repeat = q.pen_repeat; sp.pen_freq = q.pen_freq; sp.pen_present = q.pen_present; sp.pen_last_n = q.pen_last_n; sp.pen_from = q.pen_from;
                 SpecDecoder::DecodeEnd end = SpecDecoder::DecodeEnd::Done;
+                drafter = "mtp";
                 if (!spec->start(q.ids.data() + last_off, last_n, last_off, next, err) ||
                     !spec->decode(s.tok, made, limit, sp, rng,
                                   [&](int t) {
@@ -161,7 +164,7 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
         if (std::string(finish) == "nonfinite") { s.tok.clear(); s.fed = 0; E.reset(); if (spec) spec->reset(); }
         proto("STAT prefetch_hit=0 h2d_mb_per_tok=%.2f ssd_mb_per_tok=0 decode_tps=%.2f prefill_tps=%.1f", cfg.h2d_mb_per_tok, made > 1 ? (made - 1) / std::max(1e-9, decode_ms / 1000.0) : 0.0,
               T0 - start > 0 ? (T0 - start) / std::max(1e-9, prompt_ms / 1000.0) : 0.0);
-        proto("DONE %d %d %.1f %.1f %s 0 0 %d 0 0", made, T0, prompt_ms, decode_ms, finish, start);
+        proto("DONE %d %d %.1f %.1f %s 0 0 %d 0 0%s", made, T0, prompt_ms, decode_ms, finish, start, used_tail(q, drafter, cfg.spec_k).c_str());
         return 0;
     };
 
@@ -199,8 +202,9 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
         // the slot already holds exactly this prompt (a BCO read it, the logits of its last token are kept)
         const bool same = s.colg_ok && s.fed == T0 && static_cast<int>(s.tok.size()) == T0 && common == T0 && E.slot_pos(k) == T0 && s.colg.size() >= static_cast<size_t>(V);
         if (co && same) { proto("BCOK %d %d", k, T0); return; }
+        if (!q.seed) q.seed = std::random_device{}();
         s.q = q;
-        s.rng.seed(q.seed ? q.seed : std::random_device{}());
+        s.rng.seed(q.seed);
         s.T0 = T0;
         s.limit = std::min(q.max_new, std::max(0, max_ctx - T0 - 1));
         s.made = 0;
@@ -246,7 +250,7 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
         int made = 0;
         if (cancelled) {
             proto("STAT prefetch_hit=0 h2d_mb_per_tok=0 ssd_mb_per_tok=0 decode_tps=0 prefill_tps=%.1f", (s.fed - s.start) / std::max(1e-9, s.prompt_ms / 1000.0));
-            proto("DONE 0 %d %.1f 0.0 cancel 0 0 %d 0 0", s.T0, s.prompt_ms, s.start);
+            proto("DONE 0 %d %.1f 0.0 cancel 0 0 %d 0 0%s", s.T0, s.prompt_ms, s.start, used_tail(s.q, "off", 0).c_str());
             proto("BADM %d 0", k);
             s.st = St::Idle;
             return true;
@@ -271,7 +275,7 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
         if (std::string(finish) == "nonfinite") { s.tok.clear(); s.fed = 0; E.select_slot(k); E.reset(); }
         proto("STAT prefetch_hit=0 h2d_mb_per_tok=%.2f ssd_mb_per_tok=0 decode_tps=0.00 prefill_tps=%.1f", cfg.h2d_mb_per_tok,
               s.T0 - s.start > 0 ? (s.T0 - s.start) / std::max(1e-9, s.prompt_ms / 1000.0) : 0.0);
-        proto("DONE %d %d %.1f 0.0 %s 0 0 %d 0 0", made, s.T0, s.prompt_ms, finish, s.start);
+        proto("DONE %d %d %.1f 0.0 %s 0 0 %d 0 0%s", made, s.T0, s.prompt_ms, finish, s.start, used_tail(s.q, "off", 0).c_str());
         proto("BADM %d %d", k, goes_on ? 1 : 0);
         if (goes_on) { s.st = St::Decode; s.t_dec0 = now_s(); }
         else s.st = St::Idle;
@@ -280,7 +284,7 @@ inline int q4_serve_batch(Q4Engine& E, const ServeCfg& cfg) {
 
     auto end_slot = [&](int k, const char* finish) {
         Sl& s = sl[k];
-        proto("BDONE %d %d %s %.1f", k, s.made, finish, (now_s() - s.t_dec0) * 1000.0);
+        proto("BDONE %d %d %s %.1f%s", k, s.made, finish, (now_s() - s.t_dec0) * 1000.0, used_tail(s.q, "off", 0).c_str());
         if (std::string(finish) == "nonfinite") { s.tok.clear(); s.fed = 0; E.select_slot(k); E.reset(); }
         s.st = St::Idle;
     };

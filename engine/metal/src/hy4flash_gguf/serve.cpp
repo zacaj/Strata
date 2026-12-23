@@ -24,6 +24,7 @@
 //
 // A request that produces a non-finite value ends with `nonfinite` and the process stays up: Forward distinguishes
 // that from an engine failure, and the loop must not turn one into the other.
+#include "strata/serve_used.hpp"
 #include "strata/hy4flash_gguf/engine.hpp"
 
 #include "dispatch.h"
@@ -268,6 +269,7 @@ int run(int argc, char** argv) {
     if (has_flag(argc, argv, "--ignore-eos")) stop_ids.clear();
     const int64_t vocab = fw.vocab();
 
+    std::printf("INFO use_drafter=%s use_draft_max=%d\n", want_mtp && draft_k > 0 ? "mtp" : "off", want_mtp ? draft_k : 0);
     std::printf("READY %d\n", context);
     std::fflush(stdout);
 
@@ -449,8 +451,14 @@ int run(int argc, char** argv) {
         const double decode_ms = (mtl::now_s() - t_decode) * 1e3;
         const unsigned long long acc = want_mtp ? (unsigned long long) mtp.stats().accepted : 0;
         const unsigned long long off = want_mtp ? (unsigned long long) mtp.stats().offered : 0;
-        std::printf("DONE %d %d %.1f %.1f %s %llu %llu 0\n", produced, (int) rq.ids.size(), prompt_ms, decode_ms,
-                    finish, acc, off);
+        const bool drafted = greedy && want_mtp && draft_k > 0;   // the drafted path is greedy only
+        strata::ServeUsed used;
+        used.num("temperature", rq.sampler.temperature).num("top_p", rq.sampler.top_p)
+            .count("top_k", (unsigned long long) std::max(0, rq.sampler.top_k)).num("penalty_repeat", rq.sampler.repeat_penalty)
+            .num("penalty_last_n", rq.sampler.repeat_last).count("seed", sampler.seed())
+            .draft(drafted ? "mtp" : "off", drafted ? draft_k : 0);
+        std::printf("DONE %d %d %.1f %.1f %s %llu %llu 0%s\n", produced, (int) rq.ids.size(), prompt_ms, decode_ms,
+                    finish, acc, off, used.c_str());
         std::fflush(stdout);
     }
 }
