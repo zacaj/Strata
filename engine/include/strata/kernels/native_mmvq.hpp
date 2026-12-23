@@ -187,6 +187,10 @@ bool native_q8_0_tc_exact_v2_multi(const void* x_q8_1, int n_in, int ncols,
                                    const void* w1, float* y1, int n1,
                                    const void* w2, float* y2, int n2,
                                    void* stream);
+/// STRATA_Q8_PAIR1=1 (opt-in): the same pair launch for ONE column (single-token decode), Q8_0 unpacked only.
+/// Returns false (nothing launched) when off or not applicable; the caller then runs the two native_mmvq calls.
+bool native_mmvq_pair1(int ggml_type, const void* w1, const void* w2, const void* x_q8_1, float* y1, float* y2,
+                       int n_in, int n_out, void* stream);
 
 // Fork F4 (Eddoursul): 2..4 columns also INTERLEAVED, so one 16-byte load reads a position of every column: CP = 2 (2
 // columns) or 4 (3-4), zero-padded; nb = n_in / 32 blocks; int32 bm[nb][8][CP] (block-major), int32 pm[8][nb][CP]

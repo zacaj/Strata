@@ -6050,6 +6050,31 @@ bool native_mmvq_pair(int ggml_type, const void* w1, const void* w2, const void*
 }
 
 #include "q8_tc_exact.cuh"
+static bool q8_pair1_on() {
+    static const bool on = [] { const char* v = std::getenv("STRATA_Q8_PAIR1"); return v && v[0] == '1'; }();
+    return on;
+}
+
+bool native_mmvq_pair1(int ggml_type, const void* w1, const void* w2, const void* x_q8_1, float* y1, float* y2,
+                       int n_in, int n_out, void* stream) {
+    using F = SmallTraits<Q80Block, 8>;
+    { static int dbg = 0; if (dbg < 4 && std::getenv("STRATA_Q8_PAIR1_DEBUG")) { ++dbg;
+        std::fprintf(stderr, "[pair1-dbg] on=%d type=%d n_in=%d n_out=%d div=%d bpi=%d w1=%p w2=%p xq=%p y1=%p y2=%p s=%p reg=%d\n",
+                     (int) q8_pair1_on(), ggml_type, n_in, n_out, (int) F::DIV, (int) F::BPI, w1, w2, x_q8_1, (void*) y1, (void*) y2, stream,
+                     (int) (q8_packed_registry().count(w1) + q8_packed_registry().count(w2))); } }
+    if (!q8_pair1_on() || ggml_type != 8 || n_out <= 0 || n_in <= 0 || n_in % 32 != 0 ||
+        n_in / F::DIV < F::BPI || !w1 || !w2 || !x_q8_1 || !y1 || !y2 || !stream)
+        return false;
+    const auto& reg = q8_packed_registry();
+    if (reg.count(w1) || reg.count(w2)) return false;
+    const auto* a = static_cast<const Q80Block*>(w1);
+    const auto* b = static_cast<const Q80Block*>(w2);
+    const auto* x = static_cast<const Q81Block*>(x_q8_1);
+    q8_0_pair_launch<1>(a, b, x, y1, y2, n_in, n_out, static_cast<cudaStream_t>(stream));
+    launch_check();
+    return true;
+}
+
 void native_q8_0_mmvq(const void* weights, const void* x_q8_1, float* y,
                        int n_in, int n_out, int ncols, void* stream) {
 #if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)

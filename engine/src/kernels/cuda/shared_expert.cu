@@ -2101,14 +2101,21 @@ void shared_expert(const uint8_t* x_q8_0, const uint8_t* x_q8k, const uint16_t* 
             native_quantize_q8_1(x_f32, native->q8_1, (int) n_embd, 1, stream);
             x_q8_1 = native->q8_1;
         }
-        if (native_gate)
-            native_mmvq(native->gate_type, native->gate_data, x_q8_1, gate, (int) n_embd, (int) n_ff, 1, stream);
-        else
-            gemv(gate_form, gate_codes, gate_scales, gate_off, x_q8_0, x_q8k, gate, n_embd, n_ff);
-        if (native_up)
-            native_mmvq(native->up_type, native->up_data, x_q8_1, up, (int) n_embd, (int) n_ff, 1, stream);
-        else
-            gemv(up_form, up_codes, up_scales, up_off, x_q8_0, x_q8k, up, n_embd, n_ff);
+        // STRATA_Q8_PAIR1 (opt-in): gate and up of one Q8_0 pair in one single-column launch (decode)
+        if (native_gate && native_up && native->gate_type == native->up_type &&
+            native_mmvq_pair1(native->gate_type, native->gate_data, native->up_data, x_q8_1, gate, up,
+                              (int) n_embd, (int) n_ff, stream)) {
+            // both written by the pair launch
+        } else {
+            if (native_gate)
+                native_mmvq(native->gate_type, native->gate_data, x_q8_1, gate, (int) n_embd, (int) n_ff, 1, stream);
+            else
+                gemv(gate_form, gate_codes, gate_scales, gate_off, x_q8_0, x_q8k, gate, n_embd, n_ff);
+            if (native_up)
+                native_mmvq(native->up_type, native->up_data, x_q8_1, up, (int) n_embd, (int) n_ff, 1, stream);
+            else
+                gemv(up_form, up_codes, up_scales, up_off, x_q8_0, x_q8k, up, n_embd, n_ff);
+        }
     }
 
     // down: (n_ff) -> (n_embd), and THE INTERMEDIATE IS QUANTIZED TO THE DOWN WEIGHT'S OWN CONTRACT - which is
@@ -2174,14 +2181,21 @@ void shared_expert(const uint8_t* x_q8_0, const uint8_t* x_q8k, const uint16_t* 
         native_quantize_q8_1(x_f32, native->q8_1, (int) n_embd, 1, stream);
         x_q8_1 = native->q8_1;
     }
-    if (native_gate)
-        native_mmvq(native->gate_type, native->gate_data, x_q8_1, gate, (int) n_embd, (int) n_ff, 1, stream);
-    else
-        gemv(gate_form, gate_codes, gate_scales, gate_off, x_q8_0, x_q8k, gate, n_embd, n_ff);
-    if (native_up)
-        native_mmvq(native->up_type, native->up_data, x_q8_1, up, (int) n_embd, (int) n_ff, 1, stream);
-    else
-        gemv(up_form, up_codes, up_scales, up_off, x_q8_0, x_q8k, up, n_embd, n_ff);
+    // STRATA_Q8_PAIR1 (opt-in): gate and up of one Q8_0 pair in one single-column launch (decode)
+    if (native_gate && native_up && native->gate_type == native->up_type &&
+        native_mmvq_pair1(native->gate_type, native->gate_data, native->up_data, x_q8_1, gate, up,
+                          (int) n_embd, (int) n_ff, stream)) {
+        // both written by the pair launch
+    } else {
+        if (native_gate)
+            native_mmvq(native->gate_type, native->gate_data, x_q8_1, gate, (int) n_embd, (int) n_ff, 1, stream);
+        else
+            gemv(gate_form, gate_codes, gate_scales, gate_off, x_q8_0, x_q8k, gate, n_embd, n_ff);
+        if (native_up)
+            native_mmvq(native->up_type, native->up_data, x_q8_1, up, (int) n_embd, (int) n_ff, 1, stream);
+        else
+            gemv(up_form, up_codes, up_scales, up_off, x_q8_0, x_q8k, up, n_embd, n_ff);
+    }
     if (native_projection && native_down && fused_swiglu_q81_enabled()) {
         native_swiglu_quantize_q8_1(gate, up, native->q8_1, (int) n_ff, 1, stream);
         native_mmvq(native->down_type, native->down_data, native->q8_1, out, (int) n_ff, (int) n_embd, 1, stream);
