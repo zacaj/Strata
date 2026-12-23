@@ -1136,6 +1136,14 @@ class StrataEngine:
                 break
             if line.startswith("INFO "):
                 self._update_info(line)
+            if line.startswith("ERR "):                  # the engine's reason for refusing to start (an option it does not take, a model it cannot read)
+                self.last_err = line[4:].strip()
+                if self.log not in (None, subprocess.DEVNULL):
+                    try:
+                        self.log.write(f"[strata] {time.strftime('%Y-%m-%d %H:%M:%S')} native {line.rstrip()}\n")
+                        self.log.flush()
+                    except (OSError, ValueError):
+                        pass
             if line.startswith("READY"):
                 f = line.split()
                 self.max_context = int(f[1])

@@ -212,6 +212,10 @@ public:
     }
 
     bool init(const InkModelFile& model, const BackendOpts& opts, std::string& err) override {
+        if (opts.kv_offload == "on") {
+            err = "metal: --kv-offload on is not supported on the Metal backend; use --kv-offload auto or off";
+            return false;
+        }
         if (kv_dtype_is_int_quant(opts.kv_dtype)) {
             err = "metal: --kv k8v4/k8v8 is not supported on the Metal backend (allocates fp16-sized pages); use --kv fp8 or fp16";
             return false;

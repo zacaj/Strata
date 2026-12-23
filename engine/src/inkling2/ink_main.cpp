@@ -1169,6 +1169,10 @@ int main(int argc, char** argv) {
             }
         } else if (a == "--kv-offload") {
             cfg.bopts.kv_offload = next();
+            if (cfg.bopts.kv_offload != "auto" && cfg.bopts.kv_offload != "on" && cfg.bopts.kv_offload != "off") {
+                fprintf(stderr, "unknown --kv-offload value '%s' (expected: auto, on, off)\n", cfg.bopts.kv_offload.c_str());
+                std::exit(2);
+            }
         } else if (a == "--kv-prealloc") {
             cfg.bopts.kv_prealloc = true;
         } else if (a == "--draft") {

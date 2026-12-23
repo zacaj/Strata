@@ -905,6 +905,10 @@ public:
             if (vv.size() == 4) for (int i = 0; i < 4; ++i) dspark_cfg_.target_visits[i] = vv[i];
         }
 
+        if (opts.kv_offload == "on") {
+            err = "[ink-hip] --kv-offload on is not supported on the HIP backend (the K/V is read from VRAM; host K/V is only used when a VRAM grow fails); use --kv-offload auto or off";
+            return false;
+        }
         if (kv_dtype_is_int_quant(opts.kv_dtype)) {
             err = "[ink-hip] --kv k8v4/k8v8 is not supported on the HIP backend (allocates fp16-sized pages); use --kv fp8 or fp16";
             return false;

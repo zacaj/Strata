@@ -146,6 +146,10 @@ public:
     }
 
     bool init(const InkModelFile& model, const BackendOpts& opts, std::string& err) override {
+        if (opts.kv_offload == "on") {
+            err = "cpu: --kv-offload on is not supported on the CPU backend (its K/V is always in RAM); use --kv-offload auto or off";
+            return false;
+        }
         model_ = &model;
         opts_ = opts;
         c_ = model.m.c;

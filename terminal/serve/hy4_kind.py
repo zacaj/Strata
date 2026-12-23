@@ -148,6 +148,9 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
         args += add
         if not add and announce:
             print(f"[strata] {NO_DRAFTER_NOTE}", flush=True)
+    elif "--draft" not in args:
+        args += ["--draft", "off"]               # the engine's own default (auto) drafts under --serve: "off" has to be said
+
     if wants_images and (info or {}).get("images") != "1":
         at = args.index("--vision")
         del args[at:at + 2]                      # --vision <Vision shard>
