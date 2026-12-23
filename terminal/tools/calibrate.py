@@ -249,11 +249,6 @@ def run(cfg: dict, say=print, start_engine=None, *, progress=None, cancel_event=
     A supplied factory manages its own auxiliary resources."""
     exe = _resolve_exe(cfg.get("exe"), cfg)
     with contextlib.ExitStack() as resources:
-        if start_engine is None and str(cfg.get("exe") or "").startswith("component:"):
-            # "component:strata-inkling" etc.: the engine package for this PC, resolved as the server resolves it.
-            # Unresolved, the start fails with WinError 2 and engine_args() drops the drafter and the image reader.
-            from serve.server import with_component_engine
-            cfg = with_component_engine(cfg)
         if start_engine is None:
             from serve.server import StrataEngine, Vision, child_env, vision_env
             env = child_env(cfg)
@@ -303,11 +298,12 @@ def run(cfg: dict, say=print, start_engine=None, *, progress=None, cancel_event=
         if cfg.get("arch") == "qwen35moe":
             return measure_q36(args, ids_list, start_engine, say, host_worker_extras(), doc_prompt(tok),
                                log=cfg.get("log"), progress=progress, cancel_event=cancel_event)
+        pair = {"attn_pair": True} if cfg.get("arch") in ATTN_PAIR_ARCHES else {}
         if progress is None and cancel_event is None:
             return measure(args, ids_list, start_engine, say, host_worker_extras(), doc_prompt(tok),
-                           hip=cfg.get("backend") == "hip", attn_pair=cfg.get("arch") in ATTN_PAIR_ARCHES)
+                           hip=cfg.get("backend") == "hip", **pair)
         return measure(args, ids_list, start_engine, say, host_worker_extras(), doc_prompt(tok),
-                       hip=cfg.get("backend") == "hip", attn_pair=cfg.get("arch") in ATTN_PAIR_ARCHES,
+                       hip=cfg.get("backend") == "hip", **pair,
                        progress=progress, cancel_event=cancel_event)
 
 
